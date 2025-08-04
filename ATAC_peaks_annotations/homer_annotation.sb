@@ -14,6 +14,19 @@ module purge
 module load Homer/4.11-GCC-12.3.0
 
 cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony
-annotatePeaks.pl ATAC_bam/Genrich_Gar_ATAC_whole_embryo_32-33_rep1_sorted_no_mito_resorted_no_dup_uniq_query.bam.narrowPeak GCF_040954835.1_fLepOcu1.hap2_genomic.fna -gtf GCF_040954835.1_fLepOcu1.hap2_genomic.gtf> ATAC_peaks/test_1.txt
+annotatePeaks.pl /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/Gar_ATAC_whole_embryo_22-23_combined_peaks.bed \
+ GCF_040954835.1_fLepOcu1.hap2_genomic.fna \
+-gff /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.gff \
+ -annStats Stats_1.txt > ATAC_peaks/Test_1.txt
+
+annotatePeaks.pl /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/Gar_ATAC_whole_embryo_22-23_combined_peaks.bed \
+ GCF_040954835.1_fLepOcu1.hap2_genomic.fna \
+-gtf /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf \
+ -annStats Stats_2.txt > ATAC_peaks/Test_2.txt
+
+annotatePeaks.pl /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/ncOCR_narrow_peaks/Gar_ATAC_whole_embryo_22-23_sorted_no_mito_resorted_no_dup_uniq_query.bam_peaks_ncOCR.bed\
+ GCF_040954835.1_fLepOcu1.hap2_genomic.fna \
+-gtf /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf \
+ -annStats Stats_3.txt > ATAC_peaks/Test_3.txt
 
 echo "Job completed: $(date)"

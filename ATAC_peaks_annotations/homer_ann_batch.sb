@@ -1,0 +1,90 @@
+#!/bin/bash --login
+
+#SBATCH --job-name=homer_peak_annotation
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=64G
+#SBATCH --time=04:00:00
+#SBATCH --mail-user=zhouzeh2@msu.edu
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/out/%x-%j.SLURMout
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/out/%x-%j.SLURMerr
+
+# Set directories and files
+#BED_DIR="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific"
+BED_DIR="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/ncOCR_narrow_peaks/stage-specific"
+OUT_DIR="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/ncOCR_narrow_peaks"
+SUMMARY_CSV="${OUT_DIR}/stage_annotation_summary.csv"
+GENOME="GCF_040954835.1_fLepOcu1.hap2_genomic.fna"
+GFF="GCF_040954835.1_fLepOcu1.hap2_genomic.gff"
+
+# Create output directory if it doesn't exist
+mkdir -p "$OUT_DIR"
+
+# Define all possible annotation types (in desired column order)
+declare -a all_annotations=("Promoter-TSS" "Intergenic" "Exon" "Intron" "TTS" "Other")
+
+# Write CSV header
+echo -n "Stage" > "$SUMMARY_CSV"
+for annotation in "${all_annotations[@]}"; do
+    echo -n ",$annotation" >> "$SUMMARY_CSV"
+done
+echo "" >> "$SUMMARY_CSV"  # End of header line
+
+module purge
+module load Homer/4.11-GCC-12.3.0
+
+cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony
+# Process each .bed file
+for BED_FILE in "$BED_DIR"/*.bed; do
+    FILENAME=$(basename "$BED_FILE" .bed)
+    ANNOTATED_FILE="${OUT_DIR}/${FILENAME}_annotated.txt"
+    STAGE=$(echo "$FILENAME" | sed 's/Gar_ATAC_whole_embryo_//' | sed 's/_combined_peaks//')
+    
+    echo "Processing $STAGE..."
+    
+    # Run annotatePeaks.pl
+    annotatePeaks.pl "$BED_FILE" "$GENOME" -gff "$GFF" > "$ANNOTATED_FILE"
+    
+    # Initialize counts for this stage
+    declare -A counts=(
+        ["Promoter-TSS"]=0
+        ["Intergenic"]=0
+        ["Exon"]=0
+        ["Intron"]=0
+        ["TTS"]=0
+        ["Other"]=0
+    )
+    
+    # Count annotations using a temp file (fixes subshell issue)
+    TMP_COUNTS=$(mktemp)
+    tail -n +2 "$ANNOTATED_FILE" | awk -F '\t' '{
+        split($8, parts, " ");
+        annotation = parts[1];
+        
+        if (annotation ~ /promoter-TSS/) {print "Promoter-TSS"}
+        else if (annotation ~ /Intergenic/) {print "Intergenic"}
+        else if (annotation ~ /exon/) {print "Exon"}
+        else if (annotation ~ /intron/) {print "Intron"}
+        else if (annotation ~ /TTS/) {print "TTS"}
+        else {print "Other"}
+    }' | sort | uniq -c > "$TMP_COUNTS"
+    
+    # Load counts into the array
+    while read count annotation; do
+        counts["$annotation"]=$count
+    done < "$TMP_COUNTS"
+    rm "$TMP_COUNTS"
+    
+    # Write to CSV
+    echo -n "$STAGE" >> "$SUMMARY_CSV"
+    for annotation in "${all_annotations[@]}"; do
+        echo -n ",${counts[$annotation]}" >> "$SUMMARY_CSV"
+    done
+    echo "" >> "$SUMMARY_CSV"
+    
+    echo "Completed processing for $STAGE"
+done
+
+echo "All peak annotation jobs completed: $(date)"
+echo "Stage annotation summary CSV created at: $SUMMARY_CSV"

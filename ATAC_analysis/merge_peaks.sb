@@ -18,12 +18,18 @@
 module purge
 module load BEDTools/2.31.0-GCC-12.3.0
 module load Homer/4.11-GCC-12.3.0
-
+##############################
 cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw
 
 ## this step is using HOMER
 mergePeaks -d given -venn venn_narrowPeaks_raw.txt *.narrowPeak > homer_merged_narrowPeaks_raw.txt
+#############################
 
+mergePeaks -d given -venn venn_narrowPeaks_raw.txt *_combined_peaks.bed > homer_merged_narrowPeaks_raw.txt
+
+
+##
+bedtools mer
 
 cd ATAC_peaks/narrowPeaks_raw/
 REPLICATES=$(ls *.narrowPeak)
