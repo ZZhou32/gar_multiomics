@@ -1,0 +1,40 @@
+## this doesn't seem to work that well.
+## Gonna try get the peaks and then lift the peaks from new to old.
+module load UCSC_Tools/19.4.2024-linux-x86_64
+module load SAMtools/1.19.2-GCC-13.2.0
+
+conda create -n ucsc -y -c conda-forge -c bioconda ucsc-bigwigtobedgraph ucsc-liftover ucsc-bedgraphtobigwig
+
+wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/242/695/GCF_000242695.1_LepOcu1/GCF_000242695.1_LepOcu1_assembly_report.txt
+
+OLD_ASM_REPORT="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_000242695.1_LepOcu1_assembly_report.txt"
+samtools faidx /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.fna
+cut -f1,2 /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.fna.fai > GCF_040954835.1.chrom.sizes
+
+
+awk -F'\t' '$0 !~ /^#/ && $5!="na" && $7!="na" {print $5"\t"$7}' "$OLD_ASM_REPORT" \
+  | sort -u > map_GB_to_RS.txt
+
+head map_GB_to_RS.txt
+
+awk 'BEGIN{OFS="\t"} NR==FNR{map[$1]=$2; next}
+     { $1=(map[$1]?map[$1]:$1); print }' map_GB_to_RS.txt old.bedGraph > old.refseq.bedGraph
+
+head old.refseq.bedGraph | cut -f1 | sort -u | head
+
+conda activate ucsc 
+liftOver -bedPlus=4 old.refseq.bedGraph /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_000242695.1ToGCF_040954835.1.over.chain \
+lifted.bedGraph unmapped.bed
+LC_ALL=C sort -k1,1 -k2,2n lifted.bedGraph > lifted.sorted.bedGraph
+bedClip lifted.sorted.bedGraph /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1.chrom.sizes lifted.clipped.bedGraph
+bedGraphToBigWig lifted.clipped.bedGraph /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1.chrom.sizes \
+/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/conservation.LepOcu2.bw
+
+module load BEDTools/2.31.0-GCC-12.3.0
+bedtools sort -i lifted.clipped.bedGraph -g /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1.chrom.sizes  > lifted.sorted2.bedGraph
+bedtools merge -i lifted.sorted2.bedGraph -d -1 -c 4 -o max > lifted.noOverlap.bedGraph
+bedtools sort -i lifted.noOverlap.bedGraph -g /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1.chrom.sizes > lifted.noOverlap.sorted.bedGraph
+
+bedGraphToBigWig lifted.noOverlap.sorted.bedGraph /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1.chrom.sizes \
+/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/conservation.LepOcu2.bw
+

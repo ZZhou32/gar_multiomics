@@ -81,6 +81,7 @@ txi <- tximport(files_cleaned,
 txi.tpm <- tximport(files_cleaned, type = "salmon", tx2gene = tx2gene, 
                    countsFromAbundance = "lengthScaledTPM")
 gene_counts <- txi.tpm$counts
+write.csv(gene_counts,"/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/gene_counts.csv")
 ddsTxi <- DESeqDataSetFromTximport(txi,
                                    colData = samples,
                                    design = ~ stages) 
@@ -392,18 +393,17 @@ custom_colors <- c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
 custom_shapes <- c(16, 17, 15, 18, 3, 4, 8, 11, 12, 13)  # 10 shapes
 
 # Plot
-ggplot(pca_data, aes(PC1, PC2, color = stages, shape = stages)) +
-  geom_point(size = 4, alpha = 0.8) +
-  geom_text(aes(label = name), vjust = 2, size = 3, color = "black", show.legend = FALSE) +
+ggplot(pca_data, aes(PC1, PC2, color = stages)) +
+  geom_point(size = 7, alpha = 0.8) +
   xlab(paste0("PC1: ", percent_var[1], "% variance")) +
   ylab(paste0("PC2: ", percent_var[2], "% variance")) +
   ggtitle("PCA of Samples by Stage") +
-  scale_color_manual(values = custom_colors) +  # Use custom colors
-  scale_shape_manual(values = custom_shapes) +  # Use custom shapes
+  scale_color_brewer(palette = "RdYlBu") + 
   theme_minimal() +
-  theme(legend.position = "bottom", legend.title = element_blank())
-
-
+  theme(
+    legend.position = "bottom",
+    legend.title = element_blank()
+  )
 
 
 ## Mean-Variance QC plots
@@ -653,3 +653,118 @@ for(comparison_name in names(all_results)) {
 # res_df <- sequential_results[["st_22_23 vs st_21_22"]]$results
 
 
+
+##########################################
+## WCGNA
+##########################################
+##########################################
+## WGCNA Pipeline: Top 5000 Variable Genes
+##########################################
+
+# === Install & Load WGCNA ===
+if (!requireNamespace("BiocManager", quietly = TRUE)) install.packages("BiocManager")
+if (!require("WGCNA")) BiocManager::install("WGCNA")
+library(WGCNA)
+
+# === Expression Data Preprocessing ===
+# Remove first column (gene names), assuming it's already in rownames
+gene_counts <- gene_counts[,-1]
+
+# Select top 5000 most variable genes
+top_genes <- names(sort(apply(gene_counts, 1, var), decreasing = TRUE))[1:5000]
+filtered_counts <- gene_counts[top_genes, ]
+
+# Transpose for WGCNA (samples as rows)
+datExpr <- t(filtered_counts)
+options(stringsAsFactors = FALSE)
+enableWGCNAThreads()
+
+# === Quality Check: Good Genes & Samples ===
+gsg <- goodSamplesGenes(datExpr, verbose = 3)
+if (!gsg$allOK) {
+  datExpr <- datExpr[gsg$goodSamples, gsg$goodGenes]
+}
+
+# === Sample Clustering & Outlier Removal ===
+sampleTree <- hclust(dist(datExpr), method = "average")
+plot(sampleTree, main = "Sample clustering to detect outliers")
+
+# Remove known outlier
+datExpr <- datExpr[!(rownames(datExpr) == "st_32_33_2_"), ]
+
+# Confirm new clustering
+sampleTree <- hclust(dist(datExpr), method = "average")
+plot(sampleTree, main = "Sample clustering after removing outlier")
+
+# === Choose Soft Thresholding Power ===
+powers <- c(1:20)
+sft <- pickSoftThreshold(datExpr, powerVector = powers, verbose = 5)
+
+# Plot scale-free topology fit
+plot(sft$fitIndices[,1], -sign(sft$fitIndices[,3]) * sft$fitIndices[,2],
+     xlab = "Soft Threshold (power)", ylab = "Scale Free Topology Model Fit, signed R²",
+     type = "n", main = "Scale independence")
+text(sft$fitIndices[,1], -sign(sft$fitIndices[,3]) * sft$fitIndices[,2],
+     labels = powers, col = "red")
+abline(h = 0.8, col = "blue")
+
+# Pick power manually (based on plot)
+picked_power <- 6
+
+# === Construct Network and Detect Modules ===
+# (protect base cor function)
+temp_cor <- cor
+cor <- WGCNA::cor
+
+netwk <- blockwiseModules(
+  datExpr,
+  power = picked_power,
+  networkType = "signed",
+  deepSplit = 2,
+  pamRespectsDendro = FALSE,
+  minModuleSize = 30,
+  maxBlockSize = 4000,
+  reassignThreshold = 0,
+  mergeCutHeight = 0.25,
+  saveTOMs = TRUE,
+  saveTOMFileBase = "ER",
+  numericLabels = TRUE,
+  verbose = 3
+)
+
+# === Visualize Modules ===
+mergedColors <- labels2colors(netwk$colors)
+
+plotDendroAndColors(
+  netwk$dendrograms[[1]],
+  mergedColors[netwk$blockGenes[[1]]],
+  "Module colors",
+  dendroLabels = FALSE,
+  hang = 0.03,
+  addGuide = TRUE,
+  guideHang = 0.05
+)
+
+# === Module Eigengenes ===
+MEs0 <- moduleEigengenes(datExpr, mergedColors)$eigengenes
+MEs0 <- orderMEs(MEs0)
+module_order <- gsub("ME", "", names(MEs0))
+
+# === Visualize Eigengenes Across Samples ===
+library(tidyverse)
+
+MEs0$treatment <- rownames(MEs0)
+
+mME <- MEs0 %>%
+  pivot_longer(-treatment) %>%
+  mutate(
+    name = gsub("ME", "", name),
+    name = factor(name, levels = module_order)
+  )
+
+ggplot(mME, aes(x = treatment, y = name, fill = value)) +
+  geom_tile() +
+  theme_bw() +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0, limit = c(-1, 1)) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
+  labs(title = "Module–Trait Relationships", y = "Modules", fill = "Eigengene")

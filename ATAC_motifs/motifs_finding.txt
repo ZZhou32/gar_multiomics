@@ -1,0 +1,28 @@
+# paths
+IN="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/narrowPeaks_raw/Gar_ATAC_whole_embryo_33-34_combined_peaks_annotated.txt"
+PROM_BED="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/narrowPeaks_raw/Gar_ATAC_whole_embryo_33-34_combined_promoter_TSS_peaks.bed"
+PROM_TSV="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/narrowPeaks_raw/Gar_ATAC_whole_embryo_33-34_combined_promoter_TSS_with_gene.tsv"
+
+# keep header + rows where Annotation contains 'promoter-TSS'
+awk -F'\t' ' $8 ~ /promoter-TSS/' "$IN" > promoter_TSS_only.txt
+
+# BED6: chr, start, end, name, score, strand  (use PeakID as name, score=0)
+# also keep a small tsv with PeakID -> Gene Name for later joins
+awk -F'\t' 'NR>1 {print $2"\t"$3"\t"$4"\t"$1"\t0\t"$5}' promoter_TSS_only.txt > "$PROM_BED"
+awk -F'\t' 'NR==1{next} {print $1"\t"$16}' promoter_TSS_only.txt | sed "s/ \+/ /g" > "$PROM_TSV"
+
+# (Optional) sanity check counts
+wc -l promoter_TSS_only.txt "$PROM_BED" "$PROM_TSV"
+
+
+#######
+module purge
+module load BEDTools/2.30.0
+
+GENOME="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.fna"
+FA="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/promoter_TSS_peaks.fa"
+
+bedtools getfasta -fi "$GENOME" -bed "$PROM_BED" -fo "$FA" -name -s
+# -name → FASTA header becomes the 4th BED field (PeakID)
+# -s    → respect strand
+

@@ -21,23 +21,16 @@ module load Homer/4.11-GCC-12.3.0
 ##############################
 cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw
 
-## this step is using HOMER
-mergePeaks -d given -venn venn_narrowPeaks_raw.txt *.narrowPeak > homer_merged_narrowPeaks_raw.txt
-#############################
 
-mergePeaks -d given -venn venn_narrowPeaks_raw.txt *_combined_peaks.bed > homer_merged_narrowPeaks_raw.txt
-
-
-##
-bedtools mer
-
-cd ATAC_peaks/narrowPeaks_raw/
 REPLICATES=$(ls *.narrowPeak)
 mergePeaks -d given $REPLICATES -prefix merged_replicates
 
 
 #cat *_ncOCR.bed | sort -k 1,1 -k2,2n | bedtools merge > all_nc_merged.bed # cat to combine all files, sort by chr location and then merge peaks 
+cat *_peaks.bed | sort -k 1,1 -k2,2n | bedtools merge > all_peaks_merged.bed # cat to combine all files, sort by chr location and then merge peaks 
 
 
+### get peaks across all stages
+cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_stringent/stage-specific
 scontrol show job $SLURM_JOB_ID     ### write job information to output file
 

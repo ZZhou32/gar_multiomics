@@ -52,7 +52,7 @@ def count_peak_distribution(input_file):
 
 def main():
     #input_file = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/homer_merged_narrowPeaks_raw.txt"  # Your input file path
-    input_file = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/ncOCR_narrow_peaks/stage-specific/homer_merged_ncOCR.txt"
+    input_file = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_stringent"
     # Get the directory of the input file
     input_dir = os.path.dirname(input_file)
     

@@ -1,0 +1,3 @@
+cut -f2-6 /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/narrowPeaks_raw/Gar_ATAC_whole_embryo_22-23_combined_peaks_annotated.txt | awk 'BEGIN{OFS="\t"} {print $1, $2, $3, "peak_"NR, ($5=="NA"?0:$5), $4}' > /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/narrowPeaks_raw/Gar_ATAC_whole_embryo_22-23_combined_peaks_annotated.bed
+cut -f2-6 /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/ncOCR_narrow_peaks/Gar_ATAC_whole_embryo_22-23_combined_peaks_annotated.txt | awk 'BEGIN{OFS="\t"} {print $1, $2, $3, "peak_"NR, ($5=="NA"?0:$5), $4}' > /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_annotations/ncOCR_narrow_peaks/nc_Gar_ATAC_whole_embryo_22-23_combined_peaks_annotated.bed
+

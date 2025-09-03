@@ -1,0 +1,21 @@
+# Concatenate all narrowPeak files
+cat *_peaks.narrowPeak > all.narrowPeak
+
+# Make 500bp windows around summits
+awk 'BEGIN{OFS="\t"}{start=$2+$10-250; if(start<0) start=0; end=$2+$10+250; print $1,start,end,$4}' \
+  all.narrowPeak > all.summit500.bed
+
+# Merge overlapping windows to final consensus
+bedtools sort -i all.summit500.bed | bedtools merge -i - > consensus_peaks.bed
+# BED -> SAF
+# Regenerate SAF from BED (note the +1 on Start)
+awk 'BEGIN{OFS="\t"; print "GeneID","Chr","Start","End","Strand"}
+     {print "peak_"NR, $1, $2+1, $3, "."}' consensus_peaks.bed > consensus_peaks.saf
+
+# Count (paired-end; -p -B -C)
+module load Subread/2.0.6-GCC-12.3.0 ## featureCounts is under subread
+ATAC_BAM_DIR="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_bam"
+conda activate subread_env
+featureCounts -p -T 8 -F SAF -a consensus_peaks.saf -o atac_counts_paired.txt -B -C -s 0 "$ATAC_BAM_DIR"/*_no_dup_uniq_query.sorted.bam
+ATAC_BAM_DIR="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_bam"
+

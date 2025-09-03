@@ -13,7 +13,7 @@ CLEAN_PEAKS_DIR = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/ncO
 
 # Exclusion regions (must be BED format)
 EXCLUSION_BED = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/exons_only.bed"
-
+#EXCLUSION_BED = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/exons_only_from_gtf_cleaned.bed"
 # Bedtools subtract options
 BEDTOOLS_OPTS = "-A"  # Remove entire peak if any overlap
 

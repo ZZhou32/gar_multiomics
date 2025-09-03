@@ -1,0 +1,35 @@
+#!/bin/bash --login
+#SBATCH --nodes=8
+#SBATCH --ntasks-per-node=6
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=96GB
+#SBATCH --time=100:00:00
+#SBATCH --mail-type=ALL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/out/%x-%j.SLURMout
+echo “This script is to do bamcoverage for noramizled bw.”
+# Purge current modules and load required ones
+
+module purge
+module load deepTools/3.5.5
+module load parallel/20230722-GCCcore-12.3.0
+BW_DIR=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_bam
+cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_bam
+
+# parallel 'bamCoverage -b {} -of bigwig -binSize 1 -normalizeUsing CPM -ignoreForNormalization MT --effectiveGenomeSize 1200570847 -o {}.cpm.bw' ::: *_sorted_no_mito_resorted_no_dup_uniq.bam
+
+# computeMatrix reference-point \
+#   --referencePoint TSS -b 2000 -a 2000 \
+#   -R fLepOcu1.hap2_tss.bed \
+#   -S "$BW_DIR"/*.cpm.bw  \
+#   --skipZeros --missingDataAsZero --smartLabels \
+#   -o matrix_TSS_cpm.gz --outFileNameMatrix matrix_TSS_cpm.tab.gz
+
+
+plotHeatmap -m matrix_TSS.gz \
+  --refPointLabel TSS --regionsLabel genes --kmeans 3 \
+  --colorMap YlOrRd  \
+  --sortRegions descend --sortUsing max \
+  --heatmapWidth 12 --heatmapHeight 10 \
+  --plotFileFormat pdf -o TSS_heatmap_1.pdf
+

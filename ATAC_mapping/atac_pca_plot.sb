@@ -1,45 +1,68 @@
 #!/bin/bash --login
-#SBATCH --nodes=8
-#SBATCH --ntasks-per-node=6
-#SBATCH --cpus-per-task=4
-#SBATCH --mem=96GB
-#SBATCH --time=03:00:00
+#SBATCH --job-name=jaccard_pca
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=16G
+#SBATCH --time=01:00:00
 #SBATCH --mail-type=ALL
 #SBATCH --mail-user=zhouzeh2@msu.edu
 #SBATCH --output=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/out/%x-%j.SLURMout
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/out/%x-%j.SLURMerr
+
+set -euo pipefail
 
 module purge
-
 module load R/4.4.1-gfbf-2023b
 
-cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw
-# 5. Run R script for PCA
-Rscript --vanilla <<EOF
-# Load libraries
-library(ggplot2)
-library(RColorBrewer)
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export MKL_NUM_THREADS=$SLURM_CPUS_PER_TASK
 
-# Read data
-x <- as.matrix(read.table('jaccard.matrix'))
-labels <- read.table('labels.txt')[, 1]
+WORKDIR="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw"
+cd "$WORKDIR"
 
-# Replace NA with 0 (if needed)
+# sanity checks
+test -f jaccard.matrix || { echo "Missing: $WORKDIR/jaccard.matrix"; exit 1; }
+test -f labels.txt     || { echo "Missing: $WORKDIR/labels.txt"; exit 1; }
+
+Rscript --vanilla <<'EOF'
+options(error=function(){traceback(2); q(status=1)})
+suppressPackageStartupMessages({
+  library(ggplot2); library(RColorBrewer)
+})
+
+# Read similarity matrix (often has header + rownames)
+x <- as.matrix(read.table("jaccard.matrix", header=TRUE, row.names=1, check.names=FALSE))
+labels <- read.table("labels.txt", header=FALSE, stringsAsFactors=FALSE)[,1]
+
+# Basic validations
+if (nrow(x) != ncol(x)) stop("jaccard.matrix is not square.")
+if (length(labels) != nrow(x)) stop("labels length != nrow(matrix).")
 x[is.na(x)] <- 0
 
-# PCA
-pca <- prcomp(x, scale. = TRUE)  # prcomp is preferred over princomp
+# ----- Option A: PCA on features (not typical for similarity matrices) -----
+# pca <- prcomp(x, scale.=TRUE)
+
+# ----- Option B (recommended): PCoA on Jaccard similarity -----
+# turn similarity (0..1) into distance (0..1)
+d <- as.dist(1 - x)
+p <- cmdscale(d, k=2, eig=TRUE)
+plot_df <- data.frame(PC1=p$points[,1], PC2=p$points[,2], Group=labels)
 
 # Plot
 pdf("PCA_plot.pdf", width=8, height=6)
-ggplot(data.frame(PC1=pca\$x[,1], PC2=pca\$x[,2], Group=labels), aes(PC1, PC2, color=Group)) +
+ggplot(plot_df, aes(PC1, PC2, color=Group)) +
   geom_point(size=3) +
   scale_color_manual(values = colorRampPalette(brewer.pal(8, "Accent"))(length(unique(labels)))) +
-  labs(title="PCA of ATAC-seq Peak Similarity (Jaccard Index)") +
+  labs(title="PCoA of ATAC-seq Peak Similarity (Jaccard)") +
   theme_minimal()
 dev.off()
 
-# Save PCA results
-write.table(pca\$x, file="PCA_scores.txt", quote=FALSE, sep="\t")
+# Save coordinates
+write.table(plot_df, file="PCA_scores.txt", sep="\t", quote=FALSE, row.names=FALSE)
+
+# Log session info for reproducibility
+writeLines(c("\n--- sessionInfo ---", capture.output(sessionInfo())))
 EOF
 
 echo "Analysis complete."

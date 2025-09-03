@@ -1,0 +1,23 @@
+# gene-level TSS from the GTF (uses gene coordinates)
+# requires bedtools and UCSC gtfToGenePred,genePredToBed OR use the quick R route below
+awk 'BEGIN{OFS="\t"} $3=="gene"{
+  split($9,a,";"); id=a[1]; gsub(/gene_id "|"/,"",id);
+  if($7=="+") print $1,$4-1,$4,id,0,$7;
+  else        print $1,$5-1,$5,id,0,$7;
+}' /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf > fLepOcu1.hap2_tss.bed
+
+
+module load deepTools/3.5.5
+BW_DIR=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_bam
+computeMatrix reference-point \
+  --referencePoint TSS -b 2000 -a 2000 \
+  -R fLepOcu1.hap2_tss.bed \
+  -S "$BW_DIR"/*.bw  \
+  --skipZeros --missingDataAsZero --smartLabels \
+  -o matrix_TSS.gz --outFileNameMatrix matrix_TSS.tab.gz
+
+
+plotHeatmap -m matrix_TSS.gz \
+  --refPointLabel TSS --regionsLabel genes \
+  --colorMap YlOrRd --whatToShow 'heatmap and colorbar' \
+  -o TSS_heatmap.png

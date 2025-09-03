@@ -17,7 +17,7 @@ module load BEDTools/2.31.0-GCC-12.3.0
 module load parallel 
 #module load R/4.3.0-GCC-12.3.0
 
-cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/ncOCR_narrow_peaks
+cd /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw
 # Run parallel Jaccard calculations
 parallel --joblog jaccard.log \
   "bedtools jaccard -a {1} -b {2} | awk 'NR>1' | cut -f 3 > {1}.{2}.jaccard" \

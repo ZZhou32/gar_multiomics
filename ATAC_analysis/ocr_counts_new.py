@@ -92,8 +92,8 @@ def generate_stage_specific_counts(output_dir):
     print(f"Stage-specific OCR counts saved to:\n- {counts_file_txt}\n- {counts_file_csv}")
 
 def main():
-    #directory = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/ncOCR_narrow_peaks"
-    directory = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw"
+    directory = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_stringent"
+    #directory = "/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw"
 
     output_dir = os.path.join(directory, "stage-specific")
 

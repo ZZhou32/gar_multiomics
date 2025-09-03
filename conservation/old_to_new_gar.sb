@@ -1,0 +1,58 @@
+#!/bin/bash --login
+#SBATCH --job-name=lift_bw_gar
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=8G
+#SBATCH --time=04:00:00
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/conservation/out/%x-%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/conservation/out/%x-%j.err
+set -euo pipefail
+
+# --- user paths (EDIT) ---
+OLD_BW="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/gerp_conservation_scores.lepisosteus_oculatus.LepOcu1.bw"
+CHAIN="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_000242695.1ToGCF_040954835.1.over.chain"   # old->new
+NEW_SIZES="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1.chrom.sizes"                # new assembly
+OUT_BW="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/conservation.LepOcu2.bw"
+# -------------------------
+
+conda activate ucsc
+
+mkdir -p logs
+
+echo "[1/5] Converting bigWig -> bedGraph"
+bigWigToBedGraph "$OLD_BW" old.bedGraph
+
+# sanity: bedGraph must have 4 columns
+echo "[check] bedGraph column count"
+awk 'NF!=4{print "[ERROR] old.bedGraph line with",NF,"columns (expected 4):",$0; exit 1}' old.bedGraph | head -n 1 || true
+
+echo "[2/5] liftOver bedGraph old->new (keeping value column)"
+# For bedGraph (4 cols), use -bedPlus=4
+liftOver -bedPlus=4 old.bedGraph "$CHAIN" lifted.bedGraph unmapped.bed || true
+
+# confirm we actually got mappings
+if [ ! -s lifted.bedGraph ]; then
+  echo "[ERROR] liftOver produced no mapped rows. Check chain direction and chrom name conventions (e.g., chr1 vs 1)."
+  echo "        Inspect a few lines:"
+  echo "        head old.bedGraph | cut -f1 | sort -u | head"
+  echo "        zgrep -m1 '^chain' \"$CHAIN\" || head \"$CHAIN\""
+  exit 2
+fi
+
+echo "[3/5] Sorting lifted bedGraph"
+LC_ALL=C sort -k1,1 -k2,2n lifted.bedGraph > lifted.sorted.bedGraph
+
+echo "[4/5] Clipping to new assembly bounds (prevents out-of-range errors)"
+bedClip lifted.sorted.bedGraph "$NEW_SIZES" lifted.clipped.bedGraph
+
+# confirm non-empty before building bigWig
+if [ ! -s lifted.clipped.bedGraph ]; then
+  echo "[ERROR] lifted.clipped.bedGraph is empty after clipping. Check NEW_SIZES and coordinate compatibility."
+  exit 3
+fi
+
+echo "[5/5] Converting bedGraph -> bigWig"
+bedGraphToBigWig lifted.clipped.bedGraph "$NEW_SIZES" "$OUT_BW"
+bigWigInfo "$OUT_BW" | head || true
+echo "[DONE] Wrote $OUT_BW"

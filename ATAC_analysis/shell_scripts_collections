@@ -27,3 +27,26 @@ done
 
 script/ATAC_analysis/counts.sh gar /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/ncOCR_peaks.lst \
 /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/bams.lst /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/gar_results
+
+## compare peaks from 30-31 to 31-32
+
+bedtools subtract -A -a /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/Gar_ATAC_whole_embryo_30-31_combined_peaks.bed \
+-b /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/Gar_ATAC_whole_embryo_31-32_combined_peaks.bed \
+> /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/3031_sub_3132.bed
+
+bedtools subtract -A -a /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/Gar_ATAC_whole_embryo_30-31_combined_peaks.bed \
+-b /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/Gar_ATAC_whole_embryo_28-29_combined_peaks.bed \
+> /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/3031_sub_2829.bed
+
+bedtools intersect -a /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/3031_sub_3132.bed \
+-b /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/3031_sub_2829.bed \
+> /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/close_open_close.bed
+
+bedtools intersect -wa -a /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/3031_sub_3132.bed \
+-b /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/3031_sub_2829.bed \
+> /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/wa_close_open_close.bed
+
+annotatePeaks.pl /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/close_open_close.bed\
+ GCF_040954835.1_fLepOcu1.hap2_genomic.fna \
+-gtf /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf \
+ -annStats /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw/stage-specific/close_open_close_stats.txt > /mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC_peaks/narrowPeaks_raw//stage-specific/close_open_close_annotated.tsv
