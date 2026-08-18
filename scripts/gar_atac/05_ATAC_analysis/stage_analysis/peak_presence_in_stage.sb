@@ -1,0 +1,110 @@
+#!/bin/bash --login
+#SBATCH --job-name=ATAC_peak_presence_matrix
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/out/%x_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/out/%x_%j.err
+#SBATCH --time=06:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+
+
+module purge
+module load BEDTools/2.31.0-GCC-12.3.0
+
+PEAK_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/peak"
+MASTER_BED="${PEAK_DIR}/Gar_ATAC_whole_embryo_peaks_inAtLeast2Stages.bed"
+NP_GLOB="${PEAK_DIR}/Gar_ATAC_whole_embryo_*_replicated_naive.narrowPeak"
+
+OUT_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/output"
+OUT_TSV="${OUT_DIR}/Gar_ATAC_whole_embryo_presence_absence_matrix.tsv"
+mkdir -p "${OUT_DIR}"
+mkdir -p "/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/out"
+
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "${TMPDIR}"' EXIT
+
+echo "[INFO] Master peaks: ${MASTER_BED}"
+echo "[INFO] NarrowPeak glob: ${NP_GLOB}"
+
+# -----------------------------
+# 1) Prepare master peak table
+#    Add a stable peak_id = chr:start-end
+# -----------------------------
+MASTER_SORTED="${TMPDIR}/master.sorted.bed"
+MASTER_4COL="${TMPDIR}/master.4col.bed"
+
+# Keep first 3 columns as BED; sort for stable behavior
+sort -k1,1 -k2,2n "${MASTER_BED}" > "${MASTER_SORTED}"
+
+# Create 4-col bed: chr start end peak_id
+awk 'BEGIN{OFS="\t"} {id=$1":"$2"-"$3; print $1,$2,$3,id}' "${MASTER_SORTED}" > "${MASTER_4COL}"
+
+# Base matrix with coords + id
+BASE_MATRIX="${TMPDIR}/matrix.base.tsv"
+cp "${MASTER_4COL}" "${BASE_MATRIX}"
+
+# -----------------------------
+# 2) Loop over stage narrowPeaks
+#    For each file: bedtools intersect -c (counts overlaps per master peak)
+#    Convert count>0 => 1/0 and paste as a new column
+# -----------------------------
+shopt -s nullglob
+NP_FILES=( ${NP_GLOB} )
+shopt -u nullglob
+
+if [[ ${#NP_FILES[@]} -eq 0 ]]; then
+  echo "[ERROR] No files matched: ${NP_GLOB}" >&2
+  exit 1
+fi
+
+echo "[INFO] Found ${#NP_FILES[@]} replicated_naive narrowPeak files:"
+printf "  - %s\n" "${NP_FILES[@]}"
+
+HEADER="${TMPDIR}/header.tsv"
+# Start header: chr start end peak_id
+printf "chr\tstart\tend\tpeak_id" > "${HEADER}"
+
+CUR_MATRIX="${BASE_MATRIX}"
+
+for NP in "${NP_FILES[@]}"; do
+  bn="$(basename "${NP}")"
+  # Expect: Gar_ATAC_whole_embryo_33-34_replicated_naive.narrowPeak
+  stage="${bn#Gar_ATAC_whole_embryo_}"
+  stage="${stage%_replicated_naive.narrowPeak}"
+
+  printf "\t%s" "${stage}" >> "${HEADER}"
+
+  NP_SORTED="${TMPDIR}/${bn}.sorted"
+  sort -k1,1 -k2,2n "${NP}" > "${NP_SORTED}"
+
+  # Count overlaps per master peak row
+  COUNTS="${TMPDIR}/${bn}.counts"
+  bedtools intersect -a "${MASTER_4COL}" -b "${NP_SORTED}" -c > "${COUNTS}"
+
+  # Convert last column (count) to 1/0
+  PRES="${TMPDIR}/${bn}.presence"
+  awk 'BEGIN{OFS="\t"} {print ($(NF)>0 ? 1 : 0)}' "${COUNTS}" > "${PRES}"
+
+  # Paste as new column
+  NEW_MATRIX="${TMPDIR}/matrix.with_${stage}.tsv"
+  paste "${CUR_MATRIX}" "${PRES}" > "${NEW_MATRIX}"
+  CUR_MATRIX="${NEW_MATRIX}"
+
+  echo "[INFO] Added column for stage: ${stage}"
+done
+
+echo >> "${HEADER}"
+
+# -----------------------------
+# 3) Write final TSV
+# -----------------------------
+{
+  cat "${HEADER}"
+  cat "${CUR_MATRIX}"
+} > "${OUT_TSV}"
+
+echo "[DONE] Wrote presence/absence matrix:"
+echo "       ${OUT_TSV}"
+echo "[INFO] Rows: $(wc -l < "${OUT_TSV}") (includes header)"
+echo "[INFO] Cols: $(head -n1 "${OUT_TSV}" | awk -F'\t' '{print NF}')"

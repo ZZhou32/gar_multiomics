@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=PECA_withoutENCODE
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_TimeReg/out/PECA_withoutENCODE_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_TimeReg/out/PECA_withoutENCODE_%j.err
+#SBATCH --time=48:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --mail-user=zhouzeh2@msu.edu
+#SBATCH --mail-type=END,FAIL
+
+set -euo pipefail
+
+cd /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_TimeReg/PECA-master
+sh PECA_withoutENCODE.sh /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_timereg/gar_whole_embryo_sample_names.txt /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna

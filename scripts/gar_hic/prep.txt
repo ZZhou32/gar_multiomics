@@ -1,0 +1,11 @@
+bed file = "/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/peak/Gar_ATAC_whole_embryo_30-31_pooled_peaks.narrowPeak"
+### run the R file
+source("/mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_hic/write.vtk.R")
+
+write.vtk.from.bed(
+  txt_path = "/mnt/research/FishEvoDevoGeno/gar_multiomics/Gar_HiC/data/NC_090697.1_flamingo_result.txt",
+  bed_path = "/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/peak/Gar_ATAC_whole_embryo_30-31_pooled_peaks.narrowPeak",
+  name = "NC_090697_peak_density",
+  opt_path = "/mnt/research/FishEvoDevoGeno/gar_multiomics/Gar_HiC/NC_090697.1/NC_090697_peak_density.vtk",
+  annotation_prefix = "/mnt/research/FishEvoDevoGeno/gar_multiomics/Gar_HiC/NC_090697.1/NC_090697_peak_density"
+)

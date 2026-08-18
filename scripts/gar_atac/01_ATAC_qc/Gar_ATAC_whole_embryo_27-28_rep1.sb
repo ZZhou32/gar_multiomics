@@ -1,0 +1,30 @@
+#!/bin/bash --login
+
+#SBATCH --job-name=01_ATAC_qc
+#SBATCH --nodes=8
+#SBATCH --ntasks-per-node=6
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=24GB
+#SBATCH --time=04:00:00
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_qc/out/%x-%j.SLURMout
+
+INPUT_DIR="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/ATAC"
+OUTPUT_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_qc"
+
+in1="${INPUT_DIR}/Gar_ATAC_whole_embryo_27-28_rep1_R1.fastq.gz"
+in2="${INPUT_DIR}/Gar_ATAC_whole_embryo_27-28_rep1_R2.fastq.gz"
+out1="${OUTPUT_DIR}/Gar_ATAC_whole_embryo_27-28_rep1_R1clean.fq"
+out2="${OUTPUT_DIR}/Gar_ATAC_whole_embryo_27-28_rep1_R2clean.fq"
+outs="${OUTPUT_DIR}/Gar_ATAC_whole_embryo_27-28_rep1_se_bbtrimmed.fq"
+
+module purge
+module load BBMap/39.01-GCC-12.3.0
+
+bash bbduk.sh \
+    in1="$in1" \
+    in2="$in2" \
+    out1="$out1" \
+    out2="$out2" \
+    outs="$outs" \
+    ref=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/adapter_contamination_sequences.fa \
+    ktrim=r minlength=25

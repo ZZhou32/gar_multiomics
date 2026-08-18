@@ -1,0 +1,18 @@
+#!/bin/bash --login
+#SBATCH --job-name=salmon_index
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=08:00:00
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/out/%x-%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/out/%x-%j.err
+set -euo pipefail
+
+conda activate salmon
+
+salmon index -t /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/gar_gentrome.fa \
+-d /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/decoys.txt \
+-i /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/salmon_index -k 31 -p 8

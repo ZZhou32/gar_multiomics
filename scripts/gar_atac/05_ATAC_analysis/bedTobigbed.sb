@@ -1,0 +1,95 @@
+#!/bin/bash --login
+set -euo pipefail
+
+module purge
+module load UCSC_Tools
+
+# --------------------
+# Inputs
+# --------------------
+INBED="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/Corces_peaks.NONCODING.pad50.wholePeaks.bed"
+CHROMS="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1.chrom.sizes"
+
+OUTDIR="$(dirname "$INBED")"
+BASENAME="$(basename "$INBED" .bed)"
+
+SORTED="${OUTDIR}/${BASENAME}.sorted.bed"
+OUTBB="${OUTDIR}/${BASENAME}.bb"
+AS="${OUTDIR}/${BASENAME}.bed4plus2.as"
+
+# --------------------
+# Check tools
+# --------------------
+echo "[INFO] bedToBigBed:"
+which bedToBigBed
+
+echo "[INFO] bigBedInfo:"
+which bigBedInfo
+
+# --------------------
+# Remove old invalid output
+# --------------------
+rm -f "$SORTED" "$OUTBB" "$AS"
+
+# --------------------
+# Your BED has 6 columns:
+# chrom start end name signalValue strand
+# This is NOT standard bed6 because column 5 is a float,
+# while standard BED score must be integer 0-1000.
+# Therefore use bed4+2.
+# --------------------
+cat > "$AS" <<'EOF'
+table gar_atac_peak
+"Spotted gar ATAC-seq peak with signal value"
+(
+    string chrom;        "Reference sequence"
+    uint   chromStart;   "Start position"
+    uint   chromEnd;     "End position"
+    string name;         "Peak name"
+    float  signalValue;  "Peak signal value"
+    string strand;       "Strand, or . if not applicable"
+)
+EOF
+
+# --------------------
+# Validate and sort BED
+# --------------------
+awk 'BEGIN{OFS="\t"}
+{
+    if (NF < 6) {
+        print "[ERROR] Line has fewer than 6 columns:", NR, $0 > "/dev/stderr";
+        exit 1;
+    }
+    if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
+        print "[ERROR] Start/end are not integers on line:", NR, $0 > "/dev/stderr";
+        exit 1;
+    }
+    if ($2 >= $3) {
+        print "[ERROR] Start >= end on line:", NR, $0 > "/dev/stderr";
+        exit 1;
+    }
+
+    print $1, $2, $3, $4, $5, $6;
+}' "$INBED" \
+  | LC_ALL=C sort -k1,1 -k2,2n > "$SORTED"
+
+# --------------------
+# Convert to bigBed
+# --------------------
+bedToBigBed \
+  -as="$AS" \
+  -type=bed4+2 \
+  "$SORTED" \
+  "$CHROMS" \
+  "$OUTBB"
+
+# --------------------
+# Confirm output is real bigBed
+# --------------------
+echo "[INFO] Checking output:"
+ls -lh "$OUTBB"
+file "$OUTBB"
+bigBedInfo "$OUTBB"
+
+echo "[DONE]"
+echo "$OUTBB"

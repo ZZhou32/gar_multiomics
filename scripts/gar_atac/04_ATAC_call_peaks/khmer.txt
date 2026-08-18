@@ -1,0 +1,7 @@
+
+ source khmerEnv/bin/activate
+unique-kmers.py  -R unique_count -k 150 --diagnostics \
+/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna
+## Total estimated number of unique 30-mers: 886784063
+## Total estimated number of unique 20-mers: 827686832
+ 993035885

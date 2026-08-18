@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+
+module purge
+module load BEDTools/2.31.0-GCC-12.3.0
+
+# -------------------- INPUTS --------------------
+CONS="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/genome_wide_conservation/data/most_cons_genome_merged_fixed_chr.bed"
+NONEXON_PEAKS="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/peaks.NONCODING.pad50.wholePeaks.bed"
+OUTDIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/genome_wide_conservation/output"
+MIN_FRAC=0.20   # require >=20% of the PEAK (A) to overlap conserved (B)
+
+mkdir -p "$OUTDIR"
+
+# -------------------- SORT INPUTS --------------------
+LC_ALL=C sort -k1,1 -k2,2n "$CONS"          > "$OUTDIR/conserved.sorted.bed"
+LC_ALL=C sort -k1,1 -k2,2n "$NONEXON_PEAKS" > "$OUTDIR/nonexon_peaks.sorted.bed"
+
+# -------------------- OUTPUT: NON-EXON PEAKS SUPPORTED BY CONSERVATION --------------------
+# Keep peaks where (overlap length) / (peak length) >= MIN_FRAC
+bedtools intersect -u -sorted -f "$MIN_FRAC" \
+  -a "$OUTDIR/nonexon_peaks.sorted.bed" \
+  -b "$OUTDIR/conserved.sorted.bed" \
+> "$OUTDIR/nonexon_peaks.overlapConserved.f${MIN_FRAC}.bed"
+
+# Optional (recommended for debugging): paired overlaps (peak + conserved)
+bedtools intersect -wa -wb -sorted -f "$MIN_FRAC" \
+  -a "$OUTDIR/nonexon_peaks.sorted.bed" \
+  -b "$OUTDIR/conserved.sorted.bed" \
+> "$OUTDIR/nonexon_peaks_x_conserved.f${MIN_FRAC}.pairs.bed"
+
+echo "[DONE]"
+echo "Non-exon peaks with >= $(awk -v x="$MIN_FRAC" 'BEGIN{print x*100}')% overlap (of peak length) to conserved:"
+echo "  $OUTDIR/nonexon_peaks.overlapConserved.f${MIN_FRAC}.bed"
+echo "Pairs (peak then conserved):"
+echo "  $OUTDIR/nonexon_peaks_x_conserved.f${MIN_FRAC}.pairs.bed"

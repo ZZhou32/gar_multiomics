@@ -1,0 +1,75 @@
+#!/bin/bash --login
+#SBATCH --job-name=RNA_stage_pool_to_bw
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_bam/out/RNA_stage_pool_to_bw_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_bam/out/RNA_stage_pool_to_bw_%j.err
+#SBATCH --time=16:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32G
+
+set -euo pipefail
+
+module purge
+module load deepTools/3.5.5-foss-2023a
+module load SAMtools/1.18-GCC-12.3.0
+
+# ======================= CONFIG =========================
+BAM_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_bam"
+POOLED_BAM_DIR="${BAM_DIR}/pooled_bam"
+BW_DIR="${BAM_DIR}/bw_by_stage"
+
+EFFECTIVE_GENOME_SIZE=1200570847
+THREADS="${SLURM_CPUS_PER_TASK:-8}"
+
+mkdir -p "$POOLED_BAM_DIR" "$BW_DIR"
+
+# ======================= GROUP BAMS BY STAGE =========================
+declare -A STAGE2BAMS
+
+# expects: st_21_22_1_sorted.bam (stage = st_21_22 ; replicate = 1)
+while read -r bam; do
+  base="$(basename "$bam")"
+  stage="${base%_sorted.bam}"               # st_21_22_1
+  stage="$(echo "$stage" | sed -E 's/_[0-9]+$//')"   # st_21_22
+  STAGE2BAMS["$stage"]+="$bam "
+done < <(find "$BAM_DIR" -maxdepth 1 -type f -name "st_*_sorted.bam" | sort)
+
+# run stages in sorted order for reproducibility
+mapfile -t STAGES < <(printf "%s\n" "${!STAGE2BAMS[@]}" | sort)
+
+echo "[INFO] Found ${#STAGES[@]} stages"
+printf "[INFO] Stages:\n%s\n" "${STAGES[@]}"
+
+# ======================= POOL -> SORT -> INDEX -> BPM BW =========================
+for stage in "${STAGES[@]}"; do
+  echo "============================================================"
+  echo "[INFO] Stage: $stage"
+  echo "[INFO] Replicate BAMs: ${STAGE2BAMS[$stage]}"
+
+  pooled_unsorted="${POOLED_BAM_DIR}/${stage}_pooled.unsorted.bam"
+  pooled_bam="${POOLED_BAM_DIR}/${stage}_pooled_sorted.bam"
+  pooled_bw="${BW_DIR}/${stage}_pooled.BPM.bw"
+
+  # Merge replicate BAMs for the stage
+  samtools merge -@ "$THREADS" -f "$pooled_unsorted" ${STAGE2BAMS[$stage]}
+
+  # Sort + index
+  samtools sort -@ "$THREADS" -o "$pooled_bam" "$pooled_unsorted"
+  rm -f "$pooled_unsorted"
+  samtools index -@ "$THREADS" "$pooled_bam"
+
+  # BPM-normalized bigWig
+  bamCoverage \
+    -b "$pooled_bam" \
+    -o "$pooled_bw" \
+    --binSize 10 \
+    --normalizeUsing BPM \
+    --numberOfProcessors "$THREADS" \
+    --effectiveGenomeSize "$EFFECTIVE_GENOME_SIZE"
+
+  echo "[DONE] $stage -> $pooled_bw"
+done
+
+echo "[ALL DONE] Stage pooled BAMs in: $POOLED_BAM_DIR"
+echo "[ALL DONE] Stage bigWigs in:     $BW_DIR"

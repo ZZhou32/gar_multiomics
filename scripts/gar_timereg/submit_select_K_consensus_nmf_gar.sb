@@ -1,0 +1,53 @@
+#!/bin/bash --login
+#SBATCH --job-name=gar_k_nmf
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=48:00:00
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_TimeReg/out/gar_k_nmf_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_TimeReg/out/gar_k_nmf_%j.err
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+set -euo pipefail
+
+PROJECT_ROOT="/mnt/research/FishEvoDevoGeno/gar_multiomics"
+SCRIPT_DIR="${PROJECT_ROOT}/scripts/gar_timereg"
+MATLAB_SCRIPT="select_K_consensus_nmf_gar.m"
+LOG_DIR="${PROJECT_ROOT}/slurm_logs"
+
+mkdir -p "${LOG_DIR}"
+
+module purge
+module load MATLAB/2023b
+
+echo "[INFO] Job started: $(date)"
+echo "[INFO] Host: $(hostname)"
+echo "[INFO] Job ID: ${SLURM_JOB_ID:-NA}"
+echo "[INFO] CPUs: ${SLURM_CPUS_PER_TASK:-NA}"
+echo "[INFO] Script dir: ${SCRIPT_DIR}"
+echo "[INFO] MATLAB script: ${MATLAB_SCRIPT}"
+echo "[INFO] MATLAB executable: $(command -v matlab)"
+
+if [[ ! -d "${SCRIPT_DIR}" ]]; then
+    echo "[ERROR] SCRIPT_DIR does not exist: ${SCRIPT_DIR}" >&2
+    exit 1
+fi
+
+if [[ ! -f "${SCRIPT_DIR}/${MATLAB_SCRIPT}" ]]; then
+    echo "[ERROR] MATLAB script not found: ${SCRIPT_DIR}/${MATLAB_SCRIPT}" >&2
+    exit 1
+fi
+
+cd "${SCRIPT_DIR}"
+
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+
+matlab -nodisplay -nosplash -nodesktop -r "try; maxNumCompThreads(${SLURM_CPUS_PER_TASK:-8}); run('${MATLAB_SCRIPT}'); catch ME; disp(getReport(ME,'extended','hyperlinks','off')); exit(1); end; exit(0);"
+
+status=$?
+echo "[INFO] MATLAB exit status: ${status}"
+echo "[INFO] Job finished: $(date)"
+exit "${status}"
+EOF

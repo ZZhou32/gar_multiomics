@@ -1,0 +1,4 @@
+species	common_name	taxid	assembly_accession	assembly_name	fasta_path_or_url
+Lepisosteus oculatus	spotted_gar	7918	GCF_040954835.1	fLepOcu1.hap2	/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna
+Danio rerio	zebrafish	7955	GCF_049306965.1	GRCz12tu	https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/049/306/965/GCF_049306965.1_GRCz12tu/GCF_049306965.1_GRCz12tu_genomic.fna.gz
+Homo sapiens	human	9606	GCF_000001405.40	GRCh38.p14	https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/405/GCF_000001405.40_GRCh38.p14/GCF_000001405.40_GRCh38.p14_genomic.fna.gz

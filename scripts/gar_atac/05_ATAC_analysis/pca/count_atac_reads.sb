@@ -1,0 +1,43 @@
+#!/bin/bash --login
+#SBATCH --job-name=ATAC_peak_counts
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=16G
+#SBATCH --time=04:00:00
+#SBATCH --array=1-22
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/out/%x_%A_%a.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/out/%x_%A_%a.err
+
+set -euo pipefail
+
+module purge
+module load BEDTools/2.31.0-GCC-12.3.0
+
+# -------------------- PATHS --------------------
+## using not-filtered peak to 
+PEAKS_RAW="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/Corces_peaks.NONCODING.pad50.wholePeaks.bed"
+GENOME_SIZES="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1.chrom.sizes"
+
+BAM_LIST="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped/bams.lst"
+BAM="$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$BAM_LIST")"
+
+OUTDIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/output"
+mkdir -p "$OUTDIR"
+
+# -------------------- SAMPLE NAME --------------------
+sample="$(basename "$BAM" | sed -E 's/^Gar_ATAC_//' | sed -E 's/\.bam$//')"
+
+# -------------------- SORT PEAKS (GENOME-AWARE) --------------------
+PEAKS_SORTED="$OUTDIR/Corces_Gar_ATAC_whole_embryo_peakssorted.bed"
+
+if [[ ! -s "$PEAKS_SORTED" ]]; then
+  bedtools sort -g "$GENOME_SIZES" -i "$PEAKS_RAW" > "$PEAKS_SORTED"
+fi
+
+# -------------------- COUNT --------------------
+bedtools coverage -sorted -g "$GENOME_SIZES" \
+  -a "$PEAKS_SORTED" \
+  -b "$BAM" \
+  -counts \
+  > "$OUTDIR/${sample}.counts.tsv"

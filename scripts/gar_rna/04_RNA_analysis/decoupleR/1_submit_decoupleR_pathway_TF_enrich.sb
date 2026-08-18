@@ -1,0 +1,99 @@
+#!/bin/bash --login
+#SBATCH --job-name=decoupleR_pathway_TF_enrich
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_analysis/out/decoupleR_pathway_TF_enrich_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_analysis/out/decoupleR_pathway_TF_enrich_%j.err
+#SBATCH --time=24:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+
+set -euo pipefail
+
+echo "=========================================="
+echo "Job started: $(date)"
+echo "Job ID: ${SLURM_JOB_ID}"
+echo "Node: ${SLURM_NODELIST}"
+echo "CPUs: ${SLURM_CPUS_PER_TASK}"
+echo "Working directory: $(pwd)"
+echo "=========================================="
+
+# ----------------------------
+# Activate R environment manually
+# Equivalent to use_r_amr186
+# ----------------------------
+
+if ! type module > /dev/null 2>&1; then
+    source /etc/profile
+fi
+
+if ! type module > /dev/null 2>&1; then
+    echo "module command is unavailable in this shell" >&2
+    exit 1
+fi
+
+module purge
+module load R/4.3.2-gfbf-2023a
+module load GSL/2.7-GCC-12.3.0
+
+export R_LIBS_USER="$HOME/R/4.3-amr186-clean"
+mkdir -p "$R_LIBS_USER"
+
+export LD_LIBRARY_PATH="/opt/software-current/2023.06/x86_64/generic/software/GSL/2.7-GCC-12.3.0/lib:${LD_LIBRARY_PATH:-}"
+
+echo "Activated R environment"
+echo "R_LIBS_USER=${R_LIBS_USER}"
+
+# ----------------------------
+# Check R
+# ----------------------------
+
+echo "R path:"
+which R
+which Rscript
+
+echo "R version:"
+R --version | head -n 1
+
+echo "R library paths:"
+Rscript -e '.libPaths()'
+
+# ----------------------------
+# Ensure required R packages are installed
+# ----------------------------
+echo "Checking/installing required R packages..."
+Rscript -e '
+required_pkgs <- c("backports", "broom", "decoupleR", "dplyr", "tibble")
+missing_pkgs <- required_pkgs[!vapply(required_pkgs, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))]
+if (length(missing_pkgs) > 0) {
+  message("Installing missing packages: ", paste(missing_pkgs, collapse = ", "))
+  install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
+} else {
+  message("All required packages already installed.")
+}
+'
+
+# ----------------------------
+# Thread settings
+# ----------------------------
+
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}
+export OPENBLAS_NUM_THREADS=${SLURM_CPUS_PER_TASK}
+export MKL_NUM_THREADS=${SLURM_CPUS_PER_TASK}
+export VECLIB_MAXIMUM_THREADS=${SLURM_CPUS_PER_TASK}
+export NUMEXPR_NUM_THREADS=${SLURM_CPUS_PER_TASK}
+
+# ----------------------------
+# Run decoupleR script
+# ----------------------------
+
+SCRIPT="/mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/04_RNA_analysis/decoupleR/decoupleR_pathway_TF_enrich.R"
+
+echo "Running script:"
+echo "${SCRIPT}"
+
+Rscript "${SCRIPT}"
+
+echo "=========================================="
+echo "Job finished: $(date)"
+echo "=========================================="

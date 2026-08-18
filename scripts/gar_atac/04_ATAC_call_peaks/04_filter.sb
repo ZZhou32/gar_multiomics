@@ -1,0 +1,1054 @@
+#!/bin/bash --login
+#SBATCH --job-name=gar_atac_dispatch
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.err
+#SBATCH --time=01:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=4G
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+
+
+
+module purge
+echo "[INFO] Dispatcher: no bioinformatics modules loaded."
+
+# ==============================================================================
+# CONFIG
+# ==============================================================================
+
+LIST_FILE="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped/bams.lst"
+BAM_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped"
+CHROMS="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1.chrom.sizes"
+
+ROOT="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks"
+FINAL_PEAK_DIR="${ROOT}/peak"
+FINAL_BW_DIR="${ROOT}/bigwig"
+POOLED_BAM_DIR="${ROOT}/pooled_bam"
+FINAL_MERGE_DIR="${ROOT}/peak_universe_test"
+JOB_SCRIPT_DIR="${ROOT}/sbatch_jobs"
+OUT_DIR="${ROOT}/out"
+
+# Corces/Granja iterative-overlap script.
+CORCES_SCRIPT="/mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_atac/04_ATAC_call_peaks/createIterativeOverlapPeakSet.R"
+
+# EDIT this to your exact forged gar BSgenome package name.
+# Test with:
+#   Rscript -e 'library(BSgenome); available.genomes()'
+BSGENOME_NAME="BSgenome.LepisosteusOculatus.NCBI.fLepOcu1hap2"
+
+# Optional blacklist. Leave empty to skip.
+BLACKLIST=""
+
+# MACS2 settings
+QVAL="5e-2"
+GENOME_SIZE="827686832"
+THREADS="12"
+SORT_MEM="6G"
+
+# Input BAM naming
+BAM_SUFFIX_REGEX='_sorted_no_mito_resorted_no_dup_uniq$'
+BAM_GLOB="*_sorted_no_mito_resorted_no_dup_uniq.bam"
+
+# Replicate-overlap filtering of pooled peaks.
+# For stages with >= MIN_REP_SUPPORT replicates, keep a pooled peak only if it
+# overlaps at least MIN_REP_SUPPORT replicate peak sets from the same stage by
+# >= 1 bp. For single-replicate stages, keep the pooled peak set unchanged so
+# downstream filenames stay consistent.
+MIN_REP_SUPPORT="${MIN_REP_SUPPORT:-2}"
+
+# BigWig normalization/prep for UCSC.
+# Produces sorted/clipped CPM-normalized BigWigs from MACS2 treat_pileup.bdg.
+NORMALIZE_BW="${NORMALIZE_BW:-1}"
+BW_NORM_METHOD="${BW_NORM_METHOD:-CPM}"
+UCSC_TRACKDB_BASEURL="${UCSC_TRACKDB_BASEURL:-REPLACE_WITH_PUBLIC_URL_TO_BIGWIG_DIR}"
+
+# Re-run behavior
+SKIP_IF_EXISTS="${SKIP_IF_EXISTS:-0}"
+
+# Keep raw MACS summit files.
+KEEP_MACS_SUMMITS="${KEEP_MACS_SUMMITS:-1}"
+
+# Stage pooled job resources
+STAGE_TIME="${STAGE_TIME:-24:00:00}"
+STAGE_MEM="${STAGE_MEM:-64G}"
+
+# Replicate job resources
+REP_TIME="${REP_TIME:-12:00:00}"
+REP_MEM="${REP_MEM:-24G}"
+
+# Corces/Granja iterative-overlap settings
+RUN_CORCES_ITERATIVE="${RUN_CORCES_ITERATIVE:-1}"
+MIN_STAGES="${MIN_STAGES:-2}"
+CORCES_EXTEND="${CORCES_EXTEND:-250}"
+CORCES_SPM="${CORCES_SPM:-2}"
+CORCES_RULE="${CORCES_RULE:-2}"
+CORCES_TIME="${CORCES_TIME:-12:00:00}"
+CORCES_MEM="${CORCES_MEM:-64G}"
+
+mkdir -p \
+  "$FINAL_PEAK_DIR" \
+  "$FINAL_BW_DIR" \
+  "$POOLED_BAM_DIR" \
+  "$FINAL_MERGE_DIR" \
+  "$JOB_SCRIPT_DIR" \
+  "$OUT_DIR" \
+  "$(dirname "$LIST_FILE")"
+
+# ==============================================================================
+# SANITY
+# ==============================================================================
+
+if [[ ! -s "$LIST_FILE" ]]; then
+  echo "[INFO] LIST_FILE missing/empty; generating: $LIST_FILE"
+  [[ -d "$BAM_DIR" ]] || { echo "[FATAL] BAM_DIR not found: $BAM_DIR" >&2; exit 2; }
+  find "$BAM_DIR" -type f -name "$BAM_GLOB" -print | sort > "$LIST_FILE"
+  [[ -s "$LIST_FILE" ]] || { echo "[FATAL] Generated LIST_FILE is empty. Check BAM_DIR and BAM_GLOB." >&2; exit 2; }
+fi
+
+[[ -s "$LIST_FILE" ]] || { echo "[FATAL] LIST_FILE not found/empty: $LIST_FILE" >&2; exit 2; }
+[[ -s "$CHROMS"    ]] || { echo "[FATAL] CHROMS not found/empty: $CHROMS" >&2; exit 2; }
+
+if [[ "$RUN_CORCES_ITERATIVE" -eq 1 ]]; then
+  [[ -f "$CORCES_SCRIPT" ]] || { echo "[FATAL] CORCES_SCRIPT not found: $CORCES_SCRIPT" >&2; exit 2; }
+  if [[ -z "$BSGENOME_NAME" || "$BSGENOME_NAME" == CHANGE_ME* ]]; then
+    echo "[FATAL] Set BSGENOME_NAME to your forged spotted gar BSgenome package name before running Corces branch." >&2
+    exit 2
+  fi
+fi
+
+echo "[INFO] Host: $(hostname)"
+echo "[INFO] SLURM job: ${SLURM_JOB_ID:-NA}"
+echo "[INFO] Dispatching replicate jobs -> stage pooled/filter jobs -> cohort Corces jobs"
+echo "[INFO] LIST_FILE: $LIST_FILE"
+echo "[INFO] Final peak dir: $FINAL_PEAK_DIR"
+echo "[INFO] Final bigwig dir: $FINAL_BW_DIR"
+echo "[INFO] Pooled BAM dir: $POOLED_BAM_DIR"
+echo "[INFO] Final merge dir: $FINAL_MERGE_DIR"
+echo "[INFO] Job script dir: $JOB_SCRIPT_DIR"
+echo "[INFO] RUN_CORCES_ITERATIVE: $RUN_CORCES_ITERATIVE"
+echo "[INFO] CORCES_SCRIPT: $CORCES_SCRIPT"
+echo "[INFO] BSGENOME_NAME: $BSGENOME_NAME"
+echo "[INFO] MIN_STAGES: $MIN_STAGES"
+echo "[INFO] MIN_REP_SUPPORT: $MIN_REP_SUPPORT"
+echo "[INFO] NORMALIZE_BW: $NORMALIZE_BW"
+echo "[INFO] BW_NORM_METHOD: $BW_NORM_METHOD"
+
+wc -l "$LIST_FILE" || true
+head -5 "$LIST_FILE" || true
+
+# ==============================================================================
+# DISPATCHER HELPERS
+# ==============================================================================
+
+sample_from_bam() {
+  local bam="$1"
+  local base_noext
+  base_noext="$(basename "$bam" .bam)"
+  echo "$base_noext" | sed -E "s/${BAM_SUFFIX_REGEX}//"
+}
+
+parse_cohort_stage() {
+  local base="$1"
+  local cohort stage
+
+  # Expected examples:
+  #   Gar_ATAC_whole_embryo_21-22_rep1_sorted_no_mito_resorted_no_dup_uniq.bam
+  #   Gar_ATAC_whole_embryo_33-34_R3_sorted_no_mito_resorted_no_dup_uniq.bam
+  cohort="$(echo "$base" | sed -E 's/^.*Gar_ATAC_(.+)_([0-9]{2}-[0-9]{2}).*$/\1/')"
+  stage="$(echo "$base"  | sed -E 's/^.*_([0-9]{2}-[0-9]{2}).*$/\1/')"
+
+  if [[ -z "$cohort" || -z "$stage" || "$cohort" == "$base" || "$stage" == "$base" ]]; then
+    return 1
+  fi
+
+  echo "${cohort}"$'\t'"${stage}"
+}
+
+append_group_value() {
+  local key="$1"
+  local value="$2"
+  local -n arr_ref="$3"
+  arr_ref["$key"]+="${value}"$'\n'
+}
+
+bash_array_lines() {
+  local item
+  for item in "$@"; do
+    printf '  %q\n' "$item"
+  done
+}
+
+submit_job() {
+  local jobfile="$1"
+  local dep="${2:-}"
+  local jid
+
+  if [[ -n "$dep" ]]; then
+    jid="$(sbatch --parsable --dependency="$dep" "$jobfile")"
+  else
+    jid="$(sbatch --parsable "$jobfile")"
+  fi
+
+  echo "[SUBMIT] $jid $jobfile${dep:+ dependency=$dep}" >&2
+  echo "$jid"
+}
+
+join_jids_for_dependency() {
+  local jids="$1"
+  local dep
+  dep="$(printf "%s" "$jids" | awk 'NF' | paste -sd: -)"
+  [[ -n "$dep" ]] || return 1
+  echo "afterok:${dep}"
+}
+
+# ==============================================================================
+# REPLICATE JOB WRITER
+# ==============================================================================
+
+make_rep_job_script() {
+  local bam="$1"
+  local sample="$2"
+  local jobfile="${JOB_SCRIPT_DIR}/${sample}_macs2.sbatch"
+
+  cat > "$jobfile" <<JOB_EOF
+#!/bin/bash --login
+#SBATCH --job-name=gar_atac_rep_${sample}
+#SBATCH --output=${OUT_DIR}/${sample}_macs2_%j.out
+#SBATCH --error=${OUT_DIR}/${sample}_macs2_%j.err
+#SBATCH --time=${REP_TIME}
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=${THREADS}
+#SBATCH --mem=${REP_MEM}
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+module purge
+
+load_macs2_env () {
+  module purge
+  module load MACS2/2.2.9.1-foss-2022b
+  which macs2 >/dev/null 2>&1 || { echo "[FATAL] macs2 not found after loading MACS2" >&2; exit 1; }
+  echo "[ENV] MACS2: \$(which macs2)"
+  macs2 --version
+}
+
+load_samtools_ucsc_env () {
+  module purge
+  module load SAMtools/1.18-GCC-12.3.0 2>/dev/null || \
+  module load SAMtools/1.17-GCC-12.2.0 2>/dev/null || \
+  { echo "[FATAL] Could not load SAMtools" >&2; exit 1; }
+  module load UCSC_Tools/19.4.2024-linux-x86_64
+
+  which samtools >/dev/null 2>&1 || { echo "[FATAL] samtools not found" >&2; exit 1; }
+  which bedClip >/dev/null 2>&1 || { echo "[FATAL] bedClip not found" >&2; exit 1; }
+  which bedGraphToBigWig >/dev/null 2>&1 || { echo "[FATAL] bedGraphToBigWig not found" >&2; exit 1; }
+
+  echo "[ENV] SAMtools: \$(which samtools)"
+  samtools --version | head -3
+  echo "[ENV] bedGraphToBigWig: \$(which bedGraphToBigWig)"
+}
+
+load_macs2_env
+
+BAM="$bam"
+SAMPLE="$sample"
+PEAK_DIR="$FINAL_PEAK_DIR"
+BW_DIR="$FINAL_BW_DIR"
+CHROMS="$CHROMS"
+QVAL="$QVAL"
+GENOME_SIZE="$GENOME_SIZE"
+THREADS="$THREADS"
+SORT_MEM="$SORT_MEM"
+SKIP_IF_EXISTS="$SKIP_IF_EXISTS"
+KEEP_MACS_SUMMITS="$KEEP_MACS_SUMMITS"
+NORMALIZE_BW="$NORMALIZE_BW"
+BW_NORM_METHOD="$BW_NORM_METHOD"
+UCSC_TRACKDB_BASEURL="$UCSC_TRACKDB_BASEURL"
+
+mkdir -p "\$PEAK_DIR" "\$BW_DIR"
+
+count_bam_fragments () {
+  local bam="\$1"
+  local paired_reads fragments mapped_reads
+
+  paired_reads="\$(samtools view -@ "\$THREADS" -c -f 2 -F 1804 "\$bam" 2>/dev/null || echo 0)"
+
+  if [[ "\$paired_reads" =~ ^[0-9]+$ && "\$paired_reads" -gt 0 ]]; then
+    fragments="\$(awk -v n="\$paired_reads" 'BEGIN{printf "%.0f", n/2}')"
+  else
+    mapped_reads="\$(samtools view -@ "\$THREADS" -c -F 260 "\$bam")"
+    fragments="\$mapped_reads"
+  fi
+
+  if [[ -z "\$fragments" || "\$fragments" -le 0 ]]; then
+    echo 0
+  else
+    echo "\$fragments"
+  fi
+}
+
+write_ucsc_bigwig_template () {
+  local stem="\$1"
+  local bw="\$2"
+  local safe short track_file
+
+  safe="\$(echo "\$stem" | tr -c 'A-Za-z0-9_' '_' | sed 's/_*$//')"
+  short="\$(echo "\$stem" | cut -c1-17)"
+  track_file="\$BW_DIR/\${stem}.ucsc_trackDb.template.txt"
+
+  cat > "\$track_file" <<TRACK_EOF
+track \${safe}
+type bigWig
+bigDataUrl \${UCSC_TRACKDB_BASEURL}/\$(basename "\$bw")
+shortLabel \${short}
+longLabel \${stem} \${BW_NORM_METHOD}-normalized ATAC-seq signal
+visibility full
+autoScale on
+alwaysZero on
+maxHeightPixels 60:30:8
+TRACK_EOF
+
+  echo "[UCSC] trackDb template: \$track_file"
+}
+
+make_bw_from_bdg () {
+  local bdg="\$1"
+  local stem="\$2"
+  local source_bam="\$3"
+
+  local frags scale sorted scaled clip bw legacy
+
+  if [[ ! -s "\$bdg" ]]; then
+    echo "[WARN] bedGraph missing/empty; skip BigWig: \$bdg"
+    return 0
+  fi
+
+  frags="\$(count_bam_fragments "\$source_bam")"
+  if [[ "\$NORMALIZE_BW" -eq 1 && "\$frags" -gt 0 ]]; then
+    scale="\$(awk -v n="\$frags" 'BEGIN{printf "%.12g", 1000000/n}')"
+  else
+    scale="1"
+  fi
+
+  sorted="\$PEAK_DIR/\${stem}.sorted.bdg"
+  scaled="\$PEAK_DIR/\${stem}.\${BW_NORM_METHOD}.scaled.bdg"
+  clip="\$PEAK_DIR/\${stem}.\${BW_NORM_METHOD}.clip.bdg"
+  bw="\$BW_DIR/\${stem}.\${BW_NORM_METHOD}.bw"
+  legacy="\$BW_DIR/\${stem}.rpm.bw"
+
+  echo "[BIGWIG] stem=\$stem fragments=\$frags scale=\$scale"
+
+  sort --parallel="\$THREADS" -S "\$SORT_MEM" -k1,1 -k2,2n "\$bdg" > "\$sorted"
+  awk -v sf="\$scale" 'BEGIN{OFS="\\t"} NF>=4 { if (\$2 < 0) \$2=0; print \$1,\$2,\$3,\$4*sf }' "\$sorted" > "\$scaled"
+  bedClip "\$scaled" "\$CHROMS" "\$clip"
+  bedGraphToBigWig "\$clip" "\$CHROMS" "\$bw"
+
+  ln -sf "\$(basename "\$bw")" "\$legacy"
+
+  rm -f "\$sorted" "\$scaled" "\$clip"
+
+  write_ucsc_bigwig_template "\$stem" "\$bw"
+  echo "[BIGWIG] \$bw"
+}
+
+np="\$PEAK_DIR/\${SAMPLE}_peaks.narrowPeak"
+bdg="\$PEAK_DIR/\${SAMPLE}_treat_pileup.bdg"
+summit="\$PEAK_DIR/\${SAMPLE}_summits.bed"
+
+if [[ "\$SKIP_IF_EXISTS" -eq 1 && -s "\$np" && -s "\$bdg" ]]; then
+  echo "[SKIP] replicate outputs exist: \$np and \$bdg"
+else
+  echo "[MACS2] replicate: \$SAMPLE"
+  macs2 callpeak \
+    -t "\$BAM" \
+    -n "\$SAMPLE" \
+    --outdir "\$PEAK_DIR" \
+    -f BAMPE \
+    --keep-dup all \
+    --nomodel --shift -37 --extsize 75 \
+    -q "\$QVAL" -g "\$GENOME_SIZE" \
+    --call-summits \
+    -B
+fi
+
+if [[ "\$KEEP_MACS_SUMMITS" -ne 1 ]]; then
+  rm -f "\$summit" 2>/dev/null || true
+fi
+
+load_samtools_ucsc_env
+make_bw_from_bdg "\$bdg" "\$SAMPLE" "\$BAM"
+
+[[ -s "\$np" ]] || { echo "[FATAL] replicate narrowPeak missing/empty: \$np" >&2; exit 4; }
+
+echo "[DONE] replicate job completed for \$SAMPLE"
+JOB_EOF
+
+  echo "$jobfile"
+}
+
+# ==============================================================================
+# STAGE POOLED + REPLICATE-THRESHOLD JOB WRITER
+# ==============================================================================
+
+make_stage_job_script() {
+  local key="$1"
+  local label="${GROUP_LABEL[$key]}"
+  local cohort="${GROUP_COHORT[$key]}"
+  local stage="${GROUP_STAGE[$key]}"
+  local jobfile="${JOB_SCRIPT_DIR}/${label}_pooled_replicate_filter.sbatch"
+
+  mapfile -t bams < <(printf "%s" "${GROUP_BAMS[$key]}" | awk 'NF')
+  mapfile -t rep_nps < <(printf "%s" "${GROUP_REP_NPS[$key]}" | awk 'NF')
+
+  cat > "$jobfile" <<JOB_EOF
+#!/bin/bash --login
+#SBATCH --job-name=gar_atac_pool_${label}
+#SBATCH --output=${OUT_DIR}/${label}_pooled_%j.out
+#SBATCH --error=${OUT_DIR}/${label}_pooled_%j.err
+#SBATCH --time=${STAGE_TIME}
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=${THREADS}
+#SBATCH --mem=${STAGE_MEM}
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+
+module purge
+
+load_samtools_env () {
+  module purge
+  module load SAMtools/1.18-GCC-12.3.0 2>/dev/null || \
+  module load SAMtools/1.17-GCC-12.2.0 2>/dev/null || \
+  { echo "[FATAL] Could not load SAMtools" >&2; exit 1; }
+
+  which samtools >/dev/null 2>&1 || { echo "[FATAL] samtools not found" >&2; exit 1; }
+  echo "[ENV] SAMtools: \$(which samtools)"
+  samtools --version | head -3
+}
+
+load_samtools_ucsc_env () {
+  module purge
+  module load SAMtools/1.18-GCC-12.3.0 2>/dev/null || \
+  module load SAMtools/1.17-GCC-12.2.0 2>/dev/null || \
+  { echo "[FATAL] Could not load SAMtools" >&2; exit 1; }
+  module load UCSC_Tools/19.4.2024-linux-x86_64
+
+  which samtools >/dev/null 2>&1 || { echo "[FATAL] samtools not found" >&2; exit 1; }
+  which bedClip >/dev/null 2>&1 || { echo "[FATAL] bedClip not found" >&2; exit 1; }
+  which bedGraphToBigWig >/dev/null 2>&1 || { echo "[FATAL] bedGraphToBigWig not found" >&2; exit 1; }
+
+  echo "[ENV] SAMtools: \$(which samtools)"
+  samtools --version | head -3
+  echo "[ENV] bedGraphToBigWig: \$(which bedGraphToBigWig)"
+}
+
+load_macs2_env () {
+  module purge
+  module load MACS2/2.2.9.1-foss-2022b
+  which macs2 >/dev/null 2>&1 || { echo "[FATAL] macs2 not found after loading MACS2" >&2; exit 1; }
+  echo "[ENV] MACS2: \$(which macs2)"
+  macs2 --version
+}
+
+load_bedtools_env () {
+  module purge
+  module load BEDTools/2.31.0-GCC-12.3.0 2>/dev/null || \
+  { echo "[FATAL] Could not load BEDTools/2.31.0-GCC-12.3.0" >&2; exit 1; }
+
+  which bedtools >/dev/null 2>&1 || { echo "[FATAL] bedtools not found" >&2; exit 1; }
+  echo "[ENV] BEDTools: \$(which bedtools)"
+  bedtools --version
+}
+
+echo "[INFO] Stage job starts with a clean module environment; tools are loaded phase-by-phase."
+
+LABEL="$label"
+COHORT="$cohort"
+STAGE="$stage"
+
+PEAK_DIR="$FINAL_PEAK_DIR"
+BW_DIR="$FINAL_BW_DIR"
+POOLED_BAM_DIR="$POOLED_BAM_DIR"
+CHROMS="$CHROMS"
+BLACKLIST="$BLACKLIST"
+
+QVAL="$QVAL"
+GENOME_SIZE="$GENOME_SIZE"
+THREADS="$THREADS"
+SORT_MEM="$SORT_MEM"
+SKIP_IF_EXISTS="$SKIP_IF_EXISTS"
+KEEP_MACS_SUMMITS="$KEEP_MACS_SUMMITS"
+
+MIN_REP_SUPPORT="$MIN_REP_SUPPORT"
+
+NORMALIZE_BW="$NORMALIZE_BW"
+BW_NORM_METHOD="$BW_NORM_METHOD"
+UCSC_TRACKDB_BASEURL="$UCSC_TRACKDB_BASEURL"
+
+SCRATCH_ROOT="/mnt/scratch/zhouzeh2"
+SCRATCH="\${SLURM_TMPDIR:-\${SCRATCH_ROOT}/slurm_job_\${SLURM_JOB_ID:-manual}_${label}}"
+mkdir -p "\$SCRATCH" "\$PEAK_DIR" "\$BW_DIR" "\$POOLED_BAM_DIR"
+export TMPDIR="\$SCRATCH"
+export TEMP="\$SCRATCH"
+export TMP="\$SCRATCH"
+export LC_ALL=C
+
+BAMS=(
+$(bash_array_lines "${bams[@]}")
+)
+
+REP_NPS=(
+$(bash_array_lines "${rep_nps[@]}")
+)
+
+count_bam_fragments () {
+  local bam="\$1"
+  local paired_reads fragments mapped_reads
+
+  paired_reads="\$(samtools view -@ "\$THREADS" -c -f 2 -F 1804 "\$bam" 2>/dev/null || echo 0)"
+
+  if [[ "\$paired_reads" =~ ^[0-9]+$ && "\$paired_reads" -gt 0 ]]; then
+    fragments="\$(awk -v n="\$paired_reads" 'BEGIN{printf "%.0f", n/2}')"
+  else
+    mapped_reads="\$(samtools view -@ "\$THREADS" -c -F 260 "\$bam")"
+    fragments="\$mapped_reads"
+  fi
+
+  if [[ -z "\$fragments" || "\$fragments" -le 0 ]]; then
+    echo 0
+  else
+    echo "\$fragments"
+  fi
+}
+
+write_ucsc_bigwig_template () {
+  local stem="\$1"
+  local bw="\$2"
+  local safe short track_file
+
+  safe="\$(echo "\$stem" | tr -c 'A-Za-z0-9_' '_' | sed 's/_*$//')"
+  short="\$(echo "\$stem" | cut -c1-17)"
+  track_file="\$BW_DIR/\${stem}.ucsc_trackDb.template.txt"
+
+  cat > "\$track_file" <<TRACK_EOF
+track \${safe}
+type bigWig
+bigDataUrl \${UCSC_TRACKDB_BASEURL}/\$(basename "\$bw")
+shortLabel \${short}
+longLabel \${stem} \${BW_NORM_METHOD}-normalized ATAC-seq signal
+visibility full
+autoScale on
+alwaysZero on
+maxHeightPixels 60:30:8
+TRACK_EOF
+
+  echo "[UCSC] trackDb template: \$track_file"
+}
+
+make_bw_from_bdg () {
+  local bdg="\$1"
+  local stem="\$2"
+  local source_bam="\$3"
+
+  local frags scale sorted scaled clip bw legacy
+
+  if [[ ! -s "\$bdg" ]]; then
+    echo "[WARN] bedGraph missing/empty; skip BigWig: \$bdg"
+    return 0
+  fi
+
+  frags="\$(count_bam_fragments "\$source_bam")"
+  if [[ "\$NORMALIZE_BW" -eq 1 && "\$frags" -gt 0 ]]; then
+    scale="\$(awk -v n="\$frags" 'BEGIN{printf "%.12g", 1000000/n}')"
+  else
+    scale="1"
+  fi
+
+  sorted="\$PEAK_DIR/\${stem}.sorted.bdg"
+  scaled="\$PEAK_DIR/\${stem}.\${BW_NORM_METHOD}.scaled.bdg"
+  clip="\$PEAK_DIR/\${stem}.\${BW_NORM_METHOD}.clip.bdg"
+  bw="\$BW_DIR/\${stem}.\${BW_NORM_METHOD}.bw"
+  legacy="\$BW_DIR/\${stem}.rpm.bw"
+
+  echo "[BIGWIG] stem=\$stem fragments=\$frags scale=\$scale"
+
+  sort --parallel="\$THREADS" -S "\$SORT_MEM" -T "\$SCRATCH" -k1,1 -k2,2n "\$bdg" > "\$sorted"
+  awk -v sf="\$scale" 'BEGIN{OFS="\\t"} NF>=4 { if (\$2 < 0) \$2=0; print \$1,\$2,\$3,\$4*sf }' "\$sorted" > "\$scaled"
+  bedClip "\$scaled" "\$CHROMS" "\$clip"
+  bedGraphToBigWig "\$clip" "\$CHROMS" "\$bw"
+
+  ln -sf "\$(basename "\$bw")" "\$legacy"
+
+  rm -f "\$sorted" "\$scaled" "\$clip"
+
+  write_ucsc_bigwig_template "\$stem" "\$bw"
+  echo "[BIGWIG] \$bw"
+}
+
+make_summits_from_narrowpeak () {
+  local np="\$1"
+  local out="\$2"
+
+  [[ -s "\$np" ]] || { echo "[FATAL] narrowPeak missing/empty for summit conversion: \$np" >&2; exit 20; }
+
+  awk 'BEGIN{OFS="\\t"}
+    {
+      chr=\$1;
+      peakStart=\$2;
+      peakEnd=\$3;
+      name=\$4;
+
+      score=\$7;
+      if (score == "." || score <= 0) score=\$9;
+      if (score == "." || score <= 0) score=\$5;
+      if (score == "." || score <= 0) score=1;
+
+      if (NF >= 10 && \$10 != "." && \$10 >= 0) {
+        summit=peakStart + \$10;
+      } else {
+        summit=int((peakStart + peakEnd) / 2);
+      }
+
+      print chr, summit, summit+1, name, score;
+    }' "\$np" \
+    | sort -k1,1 -k2,2n \
+    > "\$out"
+
+  [[ -s "\$out" ]] || { echo "[FATAL] summit conversion produced empty file: \$out" >&2; exit 21; }
+  echo "[SUMMIT] \$out"
+}
+
+filter_pooled_by_min_replicate_support () {
+  local pooled="\$1"
+  local out="\$2"
+  local required="\$3"
+  shift 3
+  local reps=( "\$@" )
+
+  local n_reps="\${#reps[@]}"
+  local pooled_id="\$SCRATCH/\${LABEL}.pooled.with_id.narrowPeak"
+  local hit_ids="\$SCRATCH/\${LABEL}.replicate_support_hit_ids.txt"
+  local keep_ids="\$SCRATCH/\${LABEL}.min\${required}_replicate_keep_ids.txt"
+  local rep rep_hits
+
+  if (( n_reps == 0 )); then
+    echo "[FATAL] No replicate peak files were supplied for overlap filtering." >&2
+    exit 6
+  fi
+
+  echo "[MIN-REPLICATE-SUPPORT] pooled=\$pooled"
+  echo "[MIN-REPLICATE-SUPPORT] replicate files=\$n_reps"
+  echo "[MIN-REPLICATE-SUPPORT] criterion: keep pooled peak if it overlaps at least \${required} replicate peak sets by >=1 bp"
+
+  if (( n_reps == 1 && required > 1 )); then
+    echo "[MIN-REPLICATE-SUPPORT] Single replicate stage detected; using pooled peaks unchanged to preserve downstream stage files."
+    cp -f "\$pooled" "\$out"
+
+    if [[ -n "\$BLACKLIST" && -s "\$BLACKLIST" && -s "\$out" ]]; then
+      local bfilt="\$SCRATCH/\${LABEL}.blacklist_filtered.narrowPeak"
+      bedtools intersect -v -a "\$out" -b "\$BLACKLIST" > "\$bfilt"
+      mv "\$bfilt" "\$out"
+      echo "[MIN-REPLICATE-SUPPORT] blacklist applied: \$BLACKLIST"
+    fi
+
+    echo "[MIN-REPLICATE-SUPPORT] retained pooled peaks: \$(wc -l < "\$out")"
+    return 0
+  fi
+
+  if (( n_reps < required )); then
+    echo "[MIN-REPLICATE-SUPPORT] Only \${n_reps} replicate peak file(s) available; need >= \${required}. Writing empty stage-support output."
+    : > "\$out"
+    return 0
+  fi
+
+  awk 'BEGIN{OFS="\\t"} {print \$0, NR}' "\$pooled" > "\$pooled_id"
+  : > "\$hit_ids"
+
+  for rep in "\${reps[@]}"; do
+    [[ -s "\$rep" ]] || { echo "[FATAL] Missing replicate narrowPeak: \$rep" >&2; exit 4; }
+
+    rep_hits="\$SCRATCH/\$(basename "\$rep").min_support_hit_ids.txt"
+
+    bedtools intersect -u -a "\$pooled_id" -b "\$rep" \
+      | awk '{print \$NF}' \
+      | sort -n -u \
+      > "\$rep_hits"
+
+    echo "[MIN-REPLICATE-SUPPORT] \$(basename "\$rep"): \$(wc -l < "\$rep_hits") pooled peaks supported"
+    cat "\$rep_hits" >> "\$hit_ids"
+  done
+
+  sort -n "\$hit_ids" \
+    | uniq -c \
+    | awk -v min_support="\$required" '\$1 >= min_support {print \$2}' \
+    > "\$keep_ids"
+
+  awk 'BEGIN{OFS="\\t"} NR==FNR{keep[\$1]=1; next} {id=\$NF; if (id in keep) {NF=NF-1; print}}' "\$keep_ids" "\$pooled_id" \
+    > "\$out"
+
+  if [[ -n "\$BLACKLIST" && -s "\$BLACKLIST" && -s "\$out" ]]; then
+    local bfilt="\$SCRATCH/\${LABEL}.blacklist_filtered.narrowPeak"
+    bedtools intersect -v -a "\$out" -b "\$BLACKLIST" > "\$bfilt"
+    mv "\$bfilt" "\$out"
+    echo "[MIN-REPLICATE-SUPPORT] blacklist applied: \$BLACKLIST"
+  fi
+
+  echo "[MIN-REPLICATE-SUPPORT] retained pooled peaks: \$(wc -l < "\$out")"
+}
+echo "================================================"
+echo "[STAGE] \$LABEL"
+echo "  cohort=\$COHORT"
+echo "  stage=\$STAGE"
+echo "  n_bams=\${#BAMS[@]}"
+echo "  n_rep_peaks=\${#REP_NPS[@]}"
+echo "================================================"
+
+for bam in "\${BAMS[@]}"; do
+  [[ -s "\$bam" ]] || { echo "[FATAL] Missing BAM: \$bam" >&2; exit 2; }
+done
+
+for np in "\${REP_NPS[@]}"; do
+  [[ -s "\$np" ]] || { echo "[FATAL] Missing replicate narrowPeak: \$np" >&2; exit 4; }
+done
+
+POOLED_SORTED="\$POOLED_BAM_DIR/\${LABEL}_pooled.sorted.bam"
+POOLED_BAM="\$POOLED_BAM_DIR/\${LABEL}_pooled.bam"
+
+load_samtools_env
+
+if [[ "\$SKIP_IF_EXISTS" -eq 1 && -s "\$POOLED_SORTED" && -s "\${POOLED_SORTED}.bai" ]]; then
+  echo "[SKIP] pooled BAM+index exist: \$POOLED_SORTED"
+else
+  if (( \${#BAMS[@]} > 1 )); then
+    echo "[SAMTOOLS] merge -> sort -> \$POOLED_SORTED"
+    samtools merge -@ "\$THREADS" -f -u - "\${BAMS[@]}" \
+      | samtools sort -@ "\$THREADS" -T "\$SCRATCH/\${LABEL}.sorttmp" -o "\$POOLED_SORTED" -
+  else
+    echo "[INFO] Single replicate in this stage; sorting as pooled BAM."
+    samtools sort -@ "\$THREADS" -T "\$SCRATCH/\${LABEL}.sorttmp" -o "\$POOLED_SORTED" "\${BAMS[0]}"
+  fi
+  samtools index -@ "\$THREADS" "\$POOLED_SORTED"
+fi
+
+ln -sf "\$POOLED_SORTED" "\$POOLED_BAM"
+
+pooled_np="\$PEAK_DIR/\${LABEL}_pooled_peaks.narrowPeak"
+pooled_bdg="\$PEAK_DIR/\${LABEL}_pooled_treat_pileup.bdg"
+pooled_summit="\$PEAK_DIR/\${LABEL}_pooled_summits.bed"
+
+if [[ "\$SKIP_IF_EXISTS" -eq 1 && -s "\$pooled_np" && -s "\$pooled_bdg" ]]; then
+  echo "[SKIP] pooled MACS2 outputs exist: \$pooled_np and \$pooled_bdg"
+else
+  load_macs2_env
+  echo "[MACS2] pooled: \${LABEL}_pooled"
+  macs2 callpeak \
+    -t "\$POOLED_BAM" \
+    -f BAMPE \
+    -n "\${LABEL}_pooled" \
+    --outdir "\$PEAK_DIR" \
+    --keep-dup all \
+    --nomodel --shift -37 --extsize 75 \
+    -q "\$QVAL" -g "\$GENOME_SIZE" \
+    --call-summits \
+    -B
+fi
+
+if [[ "\$KEEP_MACS_SUMMITS" -ne 1 ]]; then
+  rm -f "\$pooled_summit" 2>/dev/null || true
+fi
+
+load_samtools_ucsc_env
+make_bw_from_bdg "\$pooled_bdg" "\${LABEL}_pooled" "\$POOLED_SORTED"
+
+[[ -s "\$pooled_np" ]] || { echo "[FATAL] Missing pooled narrowPeak: \$pooled_np" >&2; exit 5; }
+
+replicated_np="\$PEAK_DIR/\${LABEL}_pooled_min\${MIN_REP_SUPPORT}RepOverlap.narrowPeak"
+replicated_alias="\$PEAK_DIR/\${LABEL}_replicated_naive.narrowPeak"
+replicated_summit="\$PEAK_DIR/\${LABEL}_replicated_naive_summits.bed"
+
+if [[ "\$SKIP_IF_EXISTS" -eq 1 && -s "\$replicated_np" && -s "\$replicated_alias" && -s "\$replicated_summit" ]]; then
+  echo "[SKIP] min-replicate-support filtered pooled peaks exist: \$replicated_np"
+else
+  load_bedtools_env
+  filter_pooled_by_min_replicate_support "\$pooled_np" "\$replicated_np" "\$MIN_REP_SUPPORT" "\${REP_NPS[@]}"
+fi
+
+if [[ -s "\$replicated_np" ]]; then
+  # Backward-compatible alias expected by downstream code.
+  cp -f "\$replicated_np" "\$replicated_alias"
+  make_summits_from_narrowpeak "\$replicated_alias" "\$replicated_summit"
+else
+  : > "\$replicated_alias"
+  : > "\$replicated_summit"
+  echo "[WARN] Stage \$LABEL does not meet the >= \$MIN_REP_SUPPORT replicate-support requirement and will be excluded from stage-wise cohort inputs."
+fi
+
+echo "[DONE] Stage pooled + replicate-filtered peaks complete:"
+echo "  pooled BAM:             \$POOLED_SORTED"
+echo "  pooled narrowPeak:      \$pooled_np"
+echo "  pooled BigWig:          \$BW_DIR/\${LABEL}_pooled.\${BW_NORM_METHOD}.bw"
+echo "  min-replicate-support peaks: \$replicated_np"
+echo "  downstream alias:       \$replicated_alias"
+echo "  Corces summit input:    \$replicated_summit"
+JOB_EOF
+
+  echo "$jobfile"
+}
+
+# ==============================================================================
+# CORCES JOB WRITER
+# ==============================================================================
+
+make_corces_job_script() {
+  local cohort="$1"
+  local jobfile="${JOB_SCRIPT_DIR}/Gar_ATAC_${cohort}_corces_iterative_overlap.sbatch"
+  local stage_lines="${COHORT_STAGE_LINES[$cohort]}"
+
+  cat > "$jobfile" <<JOB_EOF
+#!/bin/bash --login
+#SBATCH --job-name=gar_atac_corces_${cohort}
+#SBATCH --output=${OUT_DIR}/Gar_ATAC_${cohort}_corces_%j.out
+#SBATCH --error=${OUT_DIR}/Gar_ATAC_${cohort}_corces_%j.err
+#SBATCH --time=${CORCES_TIME}
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=${THREADS}
+#SBATCH --mem=${CORCES_MEM}
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+module purge
+
+load_r_env () {
+  module purge
+  module load R/4.3.2-gfbf-2023a 2>/dev/null || \
+  { echo "[FATAL] Could not load R/4.3.2-gfbf-2023a" >&2; exit 1; }
+
+  which Rscript >/dev/null 2>&1 || { echo "[FATAL] Rscript not found" >&2; exit 1; }
+  echo "[ENV] Rscript: \$(which Rscript)"
+  Rscript --version
+}
+
+load_r_env
+
+COHORT="$cohort"
+CORCES_SCRIPT="$CORCES_SCRIPT"
+BSGENOME_NAME="$BSGENOME_NAME"
+BLACKLIST="$BLACKLIST"
+FINAL_MERGE_DIR="$FINAL_MERGE_DIR"
+MIN_STAGES="$MIN_STAGES"
+CORCES_EXTEND="$CORCES_EXTEND"
+CORCES_SPM="$CORCES_SPM"
+CORCES_RULE="$CORCES_RULE"
+
+SCRATCH_ROOT="/mnt/scratch/zhouzeh2"
+SCRATCH="\${SLURM_TMPDIR:-\${SCRATCH_ROOT}/slurm_job_\${SLURM_JOB_ID:-manual}_corces_${cohort}}"
+WORKDIR="\$SCRATCH/Gar_ATAC_\${COHORT}_corces"
+SUMMIT_IN="\$WORKDIR/summits"
+CORCES_OUT="\$WORKDIR/out"
+FINAL_OUT="\$FINAL_MERGE_DIR/corces_iterative_overlap/\$COHORT"
+
+mkdir -p "\$SCRATCH" "\$WORKDIR" "\$SUMMIT_IN" "\$CORCES_OUT" "\$FINAL_OUT"
+export TMPDIR="\$SCRATCH"
+export TEMP="\$SCRATCH"
+export TMP="\$SCRATCH"
+export LC_ALL=C
+
+patch_corces_script_for_gar () {
+  local in_script="\$1"
+  local out_script="\$2"
+
+  cp "\$in_script" "\$out_script"
+
+  # Keep all BSgenome seqlevels. The original code can remove NCBI-style names with underscores.
+  perl -0pi -e 's/getChromSizes <- function\s*\(BSgenome,\s*filter\s*=\s*TRUE\)/getChromSizes <- function (BSgenome, filter = FALSE)/g' "\$out_script"
+
+  # Allow empty/no-op blacklist files.
+  perl -0pi -e 's/blacklist <- import\.bed\(blacklist_bed\)/blacklist <- if (file.exists(blacklist_bed) \&\& file.info(blacklist_bed)\$size > 0) import.bed(blacklist_bed) else GenomicRanges::GRanges()/g' "\$out_script"
+
+  echo "\$out_script"
+}
+
+STAGE_TABLE="\$WORKDIR/stage_replicated_naive_summits.tsv"
+cat > "\$STAGE_TABLE" <<'STAGE_TABLE_EOF'
+${stage_lines}
+STAGE_TABLE_EOF
+
+sort -k1,1V "\$STAGE_TABLE" -o "\$STAGE_TABLE"
+
+echo "================================================"
+echo "[CORCES-ITERATIVE] cohort=\$COHORT"
+echo "================================================"
+echo "[INFO] Stage summit table:"
+cat "\$STAGE_TABLE"
+
+n_found=0
+metadata="\$WORKDIR/metadata.\${COHORT}.tsv"
+printf "Sample\\tGroup\\n" > "\$metadata"
+
+while IFS=\$'\\t' read -r stage label summit; do
+  [[ -z "\${stage:-}" || -z "\${label:-}" || -z "\${summit:-}" ]] && continue
+
+  if [[ ! -s "\$summit" ]]; then
+    echo "[WARN] Missing stage summit file, skip: \$summit"
+    continue
+  fi
+
+  sample="\${label}_replicated_naive"
+  cp -f "\$summit" "\$SUMMIT_IN/\${sample}_summits.bed"
+  printf "%s\\t%s\\n" "\$sample" "\$COHORT" >> "\$metadata"
+  n_found=\$((n_found + 1))
+done < "\$STAGE_TABLE"
+
+if (( n_found < MIN_STAGES )); then
+  echo "[FATAL] Only \${n_found} stage summit files found for cohort \${COHORT}; need >= \${MIN_STAGES}." >&2
+  exit 7
+fi
+
+echo "[INFO] Corces metadata:"
+cat "\$metadata"
+
+patched_corces="\$WORKDIR/createIterativeOverlapPeakSet.gar_patched.R"
+patch_corces_script_for_gar "\$CORCES_SCRIPT" "\$patched_corces" >/dev/null
+
+echo "[R] Checking BSgenome package: \${BSGENOME_NAME}"
+Rscript -e "suppressPackageStartupMessages(library(BSgenome)); suppressPackageStartupMessages(library('\${BSGENOME_NAME}', character.only=TRUE)); g <- BSgenome::getBSgenome('\${BSGENOME_NAME}'); print(g); print(head(seqnames(g))); print(head(seqlengths(g)))"
+
+corces_blacklist="\$BLACKLIST"
+if [[ -z "\$corces_blacklist" ]]; then
+  corces_blacklist="\$WORKDIR/empty.blacklist.bed"
+  : > "\$corces_blacklist"
+fi
+
+Rscript "\$patched_corces" \
+  --metadata "\$metadata" \
+  --macs2dir "\$SUMMIT_IN/" \
+  --outdir "\$CORCES_OUT" \
+  --suffix "_summits.bed" \
+  --blacklist "\$corces_blacklist" \
+  --genome "\$BSGENOME_NAME" \
+  --spm "\$CORCES_SPM" \
+  --rule "\$CORCES_RULE" \
+  --extend "\$CORCES_EXTEND"
+
+group_bed="\$CORCES_OUT/\$COHORT/\$COHORT.fwp.filter.non_overlapping.bed"
+all_bed="\$CORCES_OUT/All_Samples.fwp.filter.non_overlapping.bed"
+standardized="\$CORCES_OUT/Gar_ATAC_\${COHORT}_peaks_iterativeOverlap_ext\${CORCES_EXTEND}_spm\${CORCES_SPM}_rule\${CORCES_RULE}.bed"
+
+if [[ -s "\$all_bed" ]]; then
+  cp -f "\$all_bed" "\$standardized"
+elif [[ -s "\$group_bed" ]]; then
+  cp -f "\$group_bed" "\$standardized"
+else
+  echo "[FATAL] Corces did not produce expected BED for cohort \${COHORT}" >&2
+  echo "[FATAL] Expected either: \$all_bed or \$group_bed" >&2
+  exit 31
+fi
+
+cp -a "\$WORKDIR"/. "\$FINAL_OUT"/
+
+echo "[DONE] Corces iterative-overlap complete:"
+echo "  intervals: \$(wc -l < "\$standardized")"
+echo "  scratch:   \$standardized"
+echo "  final dir: \$FINAL_OUT"
+echo "  final bed: \$FINAL_OUT/out/Gar_ATAC_\${COHORT}_peaks_iterativeOverlap_ext\${CORCES_EXTEND}_spm\${CORCES_SPM}_rule\${CORCES_RULE}.bed"
+JOB_EOF
+
+  echo "$jobfile"
+}
+
+# ==============================================================================
+# GROUP BAMS AND SUBMIT REPLICATE JOBS
+# ==============================================================================
+
+declare -A GROUP_BAMS GROUP_REP_NPS GROUP_REP_JIDS GROUP_LABEL GROUP_COHORT GROUP_STAGE
+declare -A COHORT_STAGE_JIDS COHORT_STAGE_LINES COHORTS
+
+while IFS= read -r BAM; do
+  [[ -z "${BAM// /}" ]] && continue
+  [[ ! -s "$BAM" ]] && { echo "[WARN] Missing BAM: $BAM"; continue; }
+
+  base="$(basename "$BAM")"
+  if ! read -r cohort stage < <(parse_cohort_stage "$base"); then
+    echo "[WARN] Could not parse cohort/stage from: $base"
+    continue
+  fi
+
+  sample="$(sample_from_bam "$BAM")"
+  key="${cohort}___${stage}"
+  label="Gar_ATAC_${cohort}_${stage}"
+  rep_np="${FINAL_PEAK_DIR}/${sample}_peaks.narrowPeak"
+
+  GROUP_LABEL["$key"]="$label"
+  GROUP_COHORT["$key"]="$cohort"
+  GROUP_STAGE["$key"]="$stage"
+  COHORTS["$cohort"]=1
+
+  append_group_value "$key" "$BAM" GROUP_BAMS
+  append_group_value "$key" "$rep_np" GROUP_REP_NPS
+
+  rep_jobfile="$(make_rep_job_script "$BAM" "$sample")"
+  rep_jid="$(submit_job "$rep_jobfile")"
+  append_group_value "$key" "$rep_jid" GROUP_REP_JIDS
+
+done < "$LIST_FILE"
+
+if [[ "${#GROUP_BAMS[@]}" -eq 0 ]]; then
+  echo "[FATAL] No stage groups were formed. Check filename pattern and LIST_FILE." >&2
+  exit 3
+fi
+
+echo "[INFO] Stage groups discovered: ${#GROUP_BAMS[@]}"
+
+# ==============================================================================
+# SUBMIT STAGE-LEVEL POOLED JOBS AFTER REPLICATE JOBS
+# ==============================================================================
+
+for key in "${!GROUP_BAMS[@]}"; do
+  label="${GROUP_LABEL[$key]}"
+  cohort="${GROUP_COHORT[$key]}"
+  stage="${GROUP_STAGE[$key]}"
+  dep="$(join_jids_for_dependency "${GROUP_REP_JIDS[$key]}")"
+
+  stage_jobfile="$(make_stage_job_script "$key")"
+  stage_jid="$(submit_job "$stage_jobfile" "$dep")"
+
+  append_group_value "$cohort" "$stage_jid" COHORT_STAGE_JIDS
+
+  stage_summit="${FINAL_PEAK_DIR}/${label}_replicated_naive_summits.bed"
+  COHORT_STAGE_LINES["$cohort"]+="${stage}"$'\t'"${label}"$'\t'"${stage_summit}"$'\n'
+
+  echo "[STAGE-SUBMIT] ${label}: ${stage_jid} depends on ${dep}"
+done
+
+# ==============================================================================
+# SUBMIT COHORT-LEVEL CORCES JOBS AFTER ALL STAGE JOBS FOR THAT COHORT
+# ==============================================================================
+
+if [[ "$RUN_CORCES_ITERATIVE" -eq 1 ]]; then
+  for cohort in "${!COHORTS[@]}"; do
+    dep="$(join_jids_for_dependency "${COHORT_STAGE_JIDS[$cohort]}")"
+    corces_jobfile="$(make_corces_job_script "$cohort")"
+    corces_jid="$(submit_job "$corces_jobfile" "$dep")"
+
+    echo "[CORCES-SUBMIT] Gar_ATAC_${cohort}: ${corces_jid} depends on ${dep}"
+  done
+else
+  echo "[INFO] RUN_CORCES_ITERATIVE=0; skipping Corces job submission."
+fi
+
+echo "[DONE] Submitted replicate jobs, stage pooled replicate-filter jobs, and optional cohort Corces jobs."
+echo "[FINAL] Replicate peaks:              $FINAL_PEAK_DIR/*_peaks.narrowPeak"
+echo "[FINAL] Stage pooled peaks:           $FINAL_PEAK_DIR/Gar_ATAC_*_pooled_peaks.narrowPeak"
+echo "[FINAL] Stage min-replicate-support peaks: $FINAL_PEAK_DIR/Gar_ATAC_*_pooled_min${MIN_REP_SUPPORT}RepOverlap.narrowPeak"
+echo "[FINAL] Corces summit inputs:         $FINAL_PEAK_DIR/Gar_ATAC_*_replicated_naive_summits.bed"
+echo "[FINAL] Corces output:                $FINAL_MERGE_DIR/corces_iterative_overlap"
+echo "[FINAL] CPM BigWigs:                  $FINAL_BW_DIR/*.${BW_NORM_METHOD}.bw"
+echo "[FINAL] UCSC track templates:         $FINAL_BW_DIR/*.ucsc_trackDb.template.txt"
+echo "[FINAL] Pooled BAMs:                  $POOLED_BAM_DIR"

@@ -1,0 +1,19 @@
+
+cd /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_Cross-species/paralog_CDS/input
+# Download global NCBI Gene -> RefSeq mapping
+wget -N https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2refseq.gz
+
+# Split into species-specific tables
+zcat gene2refseq.gz | awk 'BEGIN{FS=OFS="\t"} NR==1 || $1=="7955"' > Danio_rerio.zebrafish.gene2refseq.tsv
+zcat gene2refseq.gz | awk 'BEGIN{FS=OFS="\t"} NR==1 || $1=="8090"' > Oryzias_latipes.medaka.gene2refseq.tsv
+zcat gene2refseq.gz | awk 'BEGIN{FS=OFS="\t"} NR==1 || $1=="7918"' > Lepisosteus_oculatus.spotted_gar.gene2refseq.tsv
+
+wget -N https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2ensembl.gz
+
+zcat gene2ensembl.gz | awk 'BEGIN{FS=OFS="\t"} NR==1 || $1=="7955" || $1=="8090" || $1=="7918"' \
+  > zebrafish_medaka_spottedgar.gene2ensembl.tsv
+
+GRCZ11_FTP=https://ftp.ncbi.nlm.nih.gov/genomes/refseq/vertebrate_other/Danio_rerio/all_assembly_versions/GCF_000002035.6_GRCz11
+
+wget -N ${GRCZ11_FTP}/GCF_000002035.6_GRCz11_genomic.gff.gz
+wget -N ${GRCZ11_FTP}/GCF_000002035.6_GRCz11_assembly_report.txt

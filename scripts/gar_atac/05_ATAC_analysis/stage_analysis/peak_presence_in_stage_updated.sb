@@ -1,0 +1,163 @@
+#!/bin/bash --login
+#SBATCH --job-name=ATAC_peak_presence_matrix
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/out/%x_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/out/%x_%j.err
+#SBATCH --time=06:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+
+module purge
+module load BEDTools/2.31.0-GCC-12.3.0
+
+PEAK_DIR="${PEAK_DIR:-/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/peak}"
+MASTER_BED="${MASTER_BED:-/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/Corces_peaks.sorted.bed}"
+NP_GLOB="${NP_GLOB:-${PEAK_DIR}/Gar_ATAC_whole_embryo_*_replicated_naive.narrowPeak}"
+
+NONCODING_BED="${NONCODING_BED:-/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/Corces_peaks.NONCODING.pad50.wholePeaks.bed}"
+
+OUT_DIR="${OUT_DIR:-/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/output}"
+OUT_TSV="${OUT_DIR}/Gar_ATAC_whole_embryo_presence_absence_matrix.tsv"
+OUT_TSV_NONCODING="${OUT_DIR}/Gar_ATAC_whole_embryo_NONCODING_presence_absence_matrix.tsv"
+
+mkdir -p "${OUT_DIR}"
+mkdir -p "/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/stage_analysis/out"
+
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "${TMPDIR}"' EXIT
+
+echo "[INFO] Master peaks: ${MASTER_BED}"
+echo "[INFO] NarrowPeak glob: ${NP_GLOB}"
+echo "[INFO] Noncoding BED: ${NONCODING_BED}"
+
+# -----------------------------
+# Find stage narrowPeak files
+# -----------------------------
+shopt -s nullglob
+mapfile -t NP_FILES < <(printf '%s\n' ${NP_GLOB} | sort -V)
+shopt -u nullglob
+
+if [[ ${#NP_FILES[@]} -gt 0 ]]; then
+  filtered_np_files=()
+  for np in "${NP_FILES[@]}"; do
+    [[ -s "${np}" ]] || continue
+    filtered_np_files+=( "${np}" )
+  done
+  NP_FILES=( "${filtered_np_files[@]}" )
+fi
+
+if [[ ${#NP_FILES[@]} -eq 0 ]]; then
+  echo "[ERROR] No files matched: ${NP_GLOB}" >&2
+  exit 1
+fi
+
+echo "[INFO] Found ${#NP_FILES[@]} replicated_naive narrowPeak files:"
+printf "  - %s\n" "${NP_FILES[@]}"
+
+# -----------------------------
+# Common function to build matrix
+# Input:
+#   $1 = input master BED
+#   $2 = output TSV
+#   $3 = label for logging
+# -----------------------------
+build_presence_matrix() {
+  local INPUT_BED="$1"
+  local OUTPUT_TSV="$2"
+  local LABEL="$3"
+
+  local MASTER_SORTED="${TMPDIR}/${LABEL}.master.sorted.bed"
+  local MASTER_4COL="${TMPDIR}/${LABEL}.master.4col.bed"
+  local BASE_MATRIX="${TMPDIR}/${LABEL}.matrix.base.tsv"
+  local HEADER="${TMPDIR}/${LABEL}.header.tsv"
+
+  echo "[INFO][${LABEL}] Preparing master peak table from: ${INPUT_BED}"
+
+  # sort master BED
+  sort -k1,1 -k2,2n "${INPUT_BED}" > "${MASTER_SORTED}"
+
+  # create 4-col bed: chr start end peak_id
+  awk 'BEGIN{OFS="\t"} {id=$1":"$2"-"$3; print $1,$2,$3,id}' "${MASTER_SORTED}" > "${MASTER_4COL}"
+
+  local N_MASTER
+  N_MASTER=$(wc -l < "${MASTER_4COL}")
+  if [[ "${N_MASTER}" -eq 0 ]]; then
+    echo "[ERROR][${LABEL}] No peaks found after preprocessing." >&2
+    exit 1
+  fi
+
+  cp "${MASTER_4COL}" "${BASE_MATRIX}"
+
+  # header
+  printf "chr\tstart\tend\tpeak_id" > "${HEADER}"
+
+  local CUR_MATRIX="${BASE_MATRIX}"
+
+  for NP in "${NP_FILES[@]}"; do
+    local bn stage NP_SORTED COUNTS PRES NEW_MATRIX
+    bn="$(basename "${NP}")"
+
+    # Expect: Gar_ATAC_whole_embryo_33-34_replicated_naive.narrowPeak
+    stage="${bn#Gar_ATAC_whole_embryo_}"
+    stage="${stage%_replicated_naive.narrowPeak}"
+
+    printf "\t%s" "${stage}" >> "${HEADER}"
+
+    NP_SORTED="${TMPDIR}/${LABEL}.${bn}.sorted"
+    sort -k1,1 -k2,2n "${NP}" > "${NP_SORTED}"
+
+    COUNTS="${TMPDIR}/${LABEL}.${bn}.counts"
+    bedtools intersect -a "${MASTER_4COL}" -b "${NP_SORTED}" -c > "${COUNTS}"
+
+    PRES="${TMPDIR}/${LABEL}.${bn}.presence"
+    awk 'BEGIN{OFS="\t"} {print ($(NF)>0 ? 1 : 0)}' "${COUNTS}" > "${PRES}"
+
+    NEW_MATRIX="${TMPDIR}/${LABEL}.matrix.with_${stage}.tsv"
+    paste "${CUR_MATRIX}" "${PRES}" > "${NEW_MATRIX}"
+    CUR_MATRIX="${NEW_MATRIX}"
+
+    echo "[INFO][${LABEL}] Added column for stage: ${stage}"
+  done
+
+  echo >> "${HEADER}"
+
+  {
+    cat "${HEADER}"
+    cat "${CUR_MATRIX}"
+  } > "${OUTPUT_TSV}"
+
+  echo "[DONE][${LABEL}] Wrote presence/absence matrix:"
+  echo "              ${OUTPUT_TSV}"
+  echo "[INFO][${LABEL}] Rows: $(wc -l < "${OUTPUT_TSV}") (includes header)"
+  echo "[INFO][${LABEL}] Cols: $(head -n1 "${OUTPUT_TSV}" | awk -F'\t' '{print NF}')"
+}
+
+# -----------------------------
+# 1) Whole-peak matrix
+# -----------------------------
+build_presence_matrix "${MASTER_BED}" "${OUT_TSV}" "whole"
+
+# -----------------------------
+# 2) Noncoding master subset
+#    Keep master peaks that overlap NONCODING_BED
+# -----------------------------
+MASTER_NONCODING="${TMPDIR}/master.noncoding.bed"
+
+bedtools intersect \
+  -a "${MASTER_BED}" \
+  -b "${NONCODING_BED}" \
+  -u \
+| sort -k1,1 -k2,2n \
+| awk '!seen[$1 FS $2 FS $3]++' \
+> "${MASTER_NONCODING}"
+
+echo "[INFO][noncoding] Noncoding master subset written to: ${MASTER_NONCODING}"
+echo "[INFO][noncoding] Peaks in noncoding subset: $(wc -l < "${MASTER_NONCODING}")"
+
+if [[ ! -s "${MASTER_NONCODING}" ]]; then
+  echo "[ERROR][noncoding] Noncoding subset is empty." >&2
+  exit 1
+fi
+
+build_presence_matrix "${MASTER_NONCODING}" "${OUT_TSV_NONCODING}" "noncoding"

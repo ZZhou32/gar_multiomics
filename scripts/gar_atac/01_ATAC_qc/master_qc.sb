@@ -1,0 +1,6 @@
+#!/bin/bash --login
+
+set -euo pipefail
+
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_atac/01_ATAC_qc/FCH2VH3BBXY_L3_CHKPEI85218110060_garSt20-22_rep1.sb
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_atac/01_ATAC_qc/FCH2VH3BBXY_L3_CHKPEI85218110061_garSt20-22_rep2.sb

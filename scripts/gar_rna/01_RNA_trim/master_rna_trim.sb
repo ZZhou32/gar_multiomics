@@ -1,0 +1,167 @@
+#!/bin/bash --login
+
+#SBATCH --job-name=master_rna_trim
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=64G
+#SBATCH --time=08:00:00
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_trim/out/%x-%j.SLURMout
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_trim/out/%x-%j.SLURMerr
+# Master script to submit all RNA-seq trimming jobs
+# Generated for 30 paired samples
+
+
+echo 'Submitting st_21_22_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_21_22_1_trim.sb
+echo 'Job submitted for st_21_22_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_21_22_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_21_22_2_trim.sb
+echo 'Job submitted for st_21_22_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_21_22_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_21_22_3_trim.sb
+echo 'Job submitted for st_21_22_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_22_23_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_22_23_1_trim.sb
+echo 'Job submitted for st_22_23_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_22_23_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_22_23_2_trim.sb
+echo 'Job submitted for st_22_23_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_22_23_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_22_23_3_trim.sb
+echo 'Job submitted for st_22_23_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_24_25_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_24_25_1_trim.sb
+echo 'Job submitted for st_24_25_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_24_25_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_24_25_2_trim.sb
+echo 'Job submitted for st_24_25_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_24_25_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_24_25_3_trim.sb
+echo 'Job submitted for st_24_25_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_25_25_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_25_25_1_trim.sb
+echo 'Job submitted for st_25_25_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_25_25_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_25_25_2_trim.sb
+echo 'Job submitted for st_25_25_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_25_25_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_25_25_3_trim.sb
+echo 'Job submitted for st_25_25_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_27_28_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_27_28_1_trim.sb
+echo 'Job submitted for st_27_28_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_27_28_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_27_28_2_trim.sb
+echo 'Job submitted for st_27_28_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_27_28_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_27_28_3_trim.sb
+echo 'Job submitted for st_27_28_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_29_29_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_29_29_1_trim.sb
+echo 'Job submitted for st_29_29_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_29_29_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_29_29_2_trim.sb
+echo 'Job submitted for st_29_29_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_29_29_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_29_29_3_trim.sb
+echo 'Job submitted for st_29_29_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_30_31_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_30_31_1_trim.sb
+echo 'Job submitted for st_30_31_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_30_31_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_30_31_2_trim.sb
+echo 'Job submitted for st_30_31_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_30_31_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_30_31_3_trim.sb
+echo 'Job submitted for st_30_31_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_31_32_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_31_32_1_trim.sb
+echo 'Job submitted for st_31_32_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_31_32_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_31_32_2_trim.sb
+echo 'Job submitted for st_31_32_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_31_32_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_31_32_3_trim.sb
+echo 'Job submitted for st_31_32_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_32_33_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_32_33_1_trim.sb
+echo 'Job submitted for st_32_33_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_32_33_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_32_33_2_trim.sb
+echo 'Job submitted for st_32_33_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_32_33_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_32_33_3_trim.sb
+echo 'Job submitted for st_32_33_3'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_33_34_1 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_33_34_1_trim.sb
+echo 'Job submitted for st_33_34_1'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_33_34_2 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_33_34_2_trim.sb
+echo 'Job submitted for st_33_34_2'
+sleep 2  # Delay between submissions
+
+echo 'Submitting st_33_34_3 RNA-seq trimming job...'
+sbatch /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_rna/01_RNA_trim/st_33_34_3_trim.sb
+echo 'Job submitted for st_33_34_3'
+sleep 2  # Delay between submissions
+
+echo 'All 30 RNA-seq trimming jobs submitted!'
+echo 'Monitor with: squeue -u $USER'
+echo 'Check logs in: /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_trim/out/'

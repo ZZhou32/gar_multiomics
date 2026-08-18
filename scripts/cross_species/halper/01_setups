@@ -1,0 +1,28 @@
+cd /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_Cross-species/halper
+
+# Activate the clean CrossMap environment
+source crossmap_env/bin/activate
+
+# Avoid broken ~/.local Python packages
+export PYTHONNOUSERSITE=1
+
+# Point Python to HALPER scripts
+export HALPER=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_Cross-species/halper/halLiftover-postprocessing
+export PYTHONPATH="$HALPER:${PYTHONPATH:-}"
+
+# Make sure HALPER can find CrossMap.py
+ln -sf "$(which CrossMap)" "$VIRTUAL_ENV/bin/CrossMap.py"
+export PATH="$VIRTUAL_ENV/bin:$PATH"
+
+# Check setup
+which python
+which CrossMap
+which CrossMap.py
+
+python - <<'PY'
+import orthologFind
+import cmmodule
+print("HALPER + CrossMap imports OK")
+PY
+
+CrossMap.py -h | head

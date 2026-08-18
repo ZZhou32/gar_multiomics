@@ -1,0 +1,89 @@
+#!/bin/bash --login
+#SBATCH --job-name=ATAC_bigwig_RLE_pooled
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_bigwig_RLE/out/RLEpooled_%A_%a.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_bigwig_RLE/out/RLEpooled_%A_%a.err
+#SBATCH --time=06:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32G
+
+# BAM_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped"
+# N=$(ls ${BAM_DIR}/*_pooled.sorted.bam | wc -l)
+# sbatch --array=0-$((N-1)) /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_atac/05_ATAC_analysis/pca/bw_normalization.sb
+
+
+module purge
+module load deepTools/3.5.5-foss-2023a
+module load SAMtools/1.18-GCC-12.3.0
+
+# ======================= CONFIG =========================
+BAM_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped"
+OUT_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_bigwig_RLE"
+SCALE_TSV="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/pca_figure_pooled/BigWig_scaleFactors_DESeq2_RLE_pooled.tsv"
+
+EFFECTIVE_GENOME_SIZE=1200570847
+THREADS="${SLURM_CPUS_PER_TASK:-8}"
+
+mkdir -p "$OUT_DIR"
+
+# ======================= LOAD SCALE FACTORS =========================
+declare -A SCALE
+while IFS=$'\t' read -r sample deseq_sf scale; do
+  [[ "$sample" == "sample" ]] && continue
+  [[ -z "${sample// /}" ]] && continue
+  SCALE["$sample"]="$scale"
+done < "$SCALE_TSV"
+
+echo "[INFO] Loaded ${#SCALE[@]} scale factors from: $SCALE_TSV"
+
+# ======================= BUILD POOLED BAM LIST =========================
+mapfile -t BAM_LIST < <(ls -1 "${BAM_DIR}"/*_pooled.sorted.bam 2>/dev/null | sort)
+
+TOTAL=${#BAM_LIST[@]}
+echo "[INFO] Found $TOTAL pooled BAMs"
+
+if [[ "$TOTAL" -eq 0 ]]; then
+  echo "[ERROR] No pooled BAMs found with pattern: ${BAM_DIR}/*_pooled.sorted.bam"
+  exit 1
+fi
+
+# Safety check
+if [[ "$SLURM_ARRAY_TASK_ID" -ge "$TOTAL" ]]; then
+  echo "[ERROR] Array index out of range: SLURM_ARRAY_TASK_ID=$SLURM_ARRAY_TASK_ID but TOTAL=$TOTAL"
+  exit 1
+fi
+
+bam="${BAM_LIST[$SLURM_ARRAY_TASK_ID]}"
+base=$(basename "$bam")   # includes .bam
+
+# ======================= SAMPLE KEY =========================
+# rule: sample_key is the string before "_pooled.sorted.bam"
+# also optionally drop leading "Gar_ATAC_" so it matches your scale TSV keys
+sample_key="$base"
+sample_key="${sample_key%.bam}"                       # drop .bam
+sample_key="${sample_key%_pooled.sorted}"             # drop suffix
+sample_key="${sample_key#Gar_ATAC_}"                  # drop prefix if present
+
+echo "[INFO] BAM=$base  -> sample_key=$sample_key"
+
+if [[ -z "${SCALE[$sample_key]:-}" ]]; then
+  echo "[WARN] No scale factor for sample_key=$sample_key — skipping"
+  exit 0
+fi
+
+sf="${SCALE[$sample_key]}"
+out_bw="${OUT_DIR}/${sample_key}.pooled.RLE.bw"
+
+echo "[RUN] sample_key=$sample_key  scaleFactor=$sf"
+echo "[RUN] bamCoverage -b $bam -o $out_bw"
+
+bamCoverage \
+  -b "$bam" \
+  -o "$out_bw" \
+  --binSize 10 \
+  --scaleFactor "$sf" \
+  --numberOfProcessors "$THREADS" \
+  --effectiveGenomeSize "$EFFECTIVE_GENOME_SIZE"
+
+echo "[DONE] Finished pooled sample_key=$sample_key"

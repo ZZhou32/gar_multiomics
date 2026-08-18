@@ -1,0 +1,331 @@
+#!/bin/bash --login
+#SBATCH --job-name=corr_empnull_nonexon
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=48G
+#SBATCH --time=24:00:00
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/Gar_ATAC_RNA_correlation/out/%x-%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/Gar_ATAC_RNA_correlation/out/%x-%j.err
+
+set -euo pipefail
+
+# ===================== USER SETTINGS =====================
+# ATAC VST stage mean: cols like "21-22" "22-23" ... "33-34"
+ATAC_MAT="/mnt/research/FishEvoDevoGeno/gar_multiomics/Gar_ATAC_RNA_correlation/data/ATAC_VST_stageMean.tsv"
+
+# RNA TPM CSV: cols like "st_21_22" ... (first col gene_id)
+RNA_MAT="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_analysis/data/gar_stage_gene_TPM.csv"
+
+# HOMER annotatePeaks.pl output TSV with NO HEADER (you removed the comment/header row)
+# Must have the standard 19 columns in order.
+HOMER_ANN="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/homer_annotations/output/noncoding_OCR/noncoding.annotated.bed5.tsv"
+
+OUTDIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/Gar_ATAC_RNA_correlation/correlation_empnull_nonexon"
+
+# Exclude any row whose Annotation contains "exon" (case-insensitive)
+EXCLUDE_ANN_REGEX="exon"
+
+# Method params
+NULL_SIZE=2000
+RHO_THRESH=0.7
+P_THRESH=0.1
+SEED=42
+# =========================================================
+
+module purge
+module load GCCcore/13.2.0
+module load R/4.4.1-gfbf-2023b
+
+mkdir -p "$OUTDIR"
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+
+echo "[info] ATAC_MAT=$ATAC_MAT"
+echo "[info] RNA_MAT=$RNA_MAT"
+echo "[info] HOMER_ANN=$HOMER_ANN"
+echo "[info] OUTDIR=$OUTDIR"
+echo "[info] EXCLUDE_ANN_REGEX=$EXCLUDE_ANN_REGEX"
+echo "[info] NULL_SIZE=$NULL_SIZE  RHO_THRESH=$RHO_THRESH  P_THRESH=$P_THRESH  SEED=$SEED"
+
+for f in "$ATAC_MAT" "$RNA_MAT" "$HOMER_ANN"; do
+  if [[ ! -s "$f" ]]; then
+    echo "[error] Missing or empty input: $f" >&2
+    ls -lah "$(dirname "$f")" >&2 || true
+    exit 2
+  fi
+done
+
+Rscript --vanilla - \
+  "$ATAC_MAT" "$RNA_MAT" "$HOMER_ANN" "$OUTDIR" \
+  "$EXCLUDE_ANN_REGEX" \
+  "$NULL_SIZE" "$RHO_THRESH" "$P_THRESH" "$SEED" <<'RSCRIPT'
+
+args <- commandArgs(trailingOnly=TRUE)
+ATAC_MAT  <- args[1]
+RNA_MAT   <- args[2]
+HOMER_ANN <- args[3]
+OUTDIR    <- args[4]
+EXCL_RX   <- args[5]
+NULL_SIZE <- as.integer(args[6])
+RHO_MIN   <- as.numeric(args[7])
+P_MAX     <- as.numeric(args[8])
+SEED      <- as.integer(args[9])
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(parallel)
+})
+
+set.seed(SEED)
+dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
+
+# ---------- readers ----------
+read_tsv_matrix <- function(path) {
+  df <- read.delim(path, sep="\t", header=TRUE, check.names=FALSE, stringsAsFactors=FALSE)
+  stopifnot(ncol(df) >= 2)
+  rn <- df[[1]]
+  stopifnot(!anyDuplicated(rn), !anyNA(rn))
+  rownames(df) <- rn
+  df <- df[, -1, drop=FALSE]
+  mat <- as.matrix(df)
+  suppressWarnings(mode(mat) <- "numeric")
+  if (anyNA(mat)) stop("NA after numeric coercion in: ", path)
+  mat
+}
+
+read_rna_csv_and_rename_stages <- function(path) {
+  df <- read.csv(path, header=TRUE, check.names=FALSE, stringsAsFactors=FALSE)
+  stopifnot(ncol(df) >= 2)
+
+  rn <- df[[1]]  # gene_id
+  stopifnot(!anyDuplicated(rn), !anyNA(rn))
+  rownames(df) <- rn
+  df <- df[, -1, drop=FALSE]
+
+  # st_21_22 -> 21-22
+  new_cols <- gsub("^st_([0-9]+)_([0-9]+)$", "\\1-\\2", colnames(df))
+
+  # Fix known mismatches (RNA colnames you reported)
+  new_cols[new_cols == "25-25"] <- "25-26"
+  new_cols[new_cols == "29-29"] <- "28-29"
+
+  colnames(df) <- new_cols
+
+  # coerce numeric
+  for (j in seq_len(ncol(df))) df[[j]] <- suppressWarnings(as.numeric(df[[j]]))
+  if (anyNA(df)) {
+    bad_cols <- names(df)[vapply(df, function(x) any(is.na(x)), logical(1))]
+    stop("RNA has NA after numeric coercion. Problem columns: ", paste(bad_cols, collapse=", "))
+  }
+
+  as.matrix(df)
+}
+
+message("[info] reading matrices…")
+atac <- read_tsv_matrix(ATAC_MAT)
+rna  <- read_rna_csv_and_rename_stages(RNA_MAT)
+
+# ---------- align stages (keep ATAC order) ----------
+common <- intersect(colnames(atac), colnames(rna))
+if (length(common) < 3) stop("Fewer than 3 shared stages after intersection.")
+common <- colnames(atac)[colnames(atac) %in% common]
+atac <- atac[, common, drop=FALSE]
+rna  <- rna[,  common, drop=FALSE]
+message("[info] shared stages (", length(common), "): ", paste(common, collapse=", "))
+
+# ---------- HOMER map: peak_id -> gene_id (NON-EXON), NO HEADER ----------
+# Your file has NO header row but is the standard 19-column annotatePeaks.pl output.
+ann_df <- read.delim(
+  HOMER_ANN,
+  sep = "\t",
+  header = FALSE,
+  stringsAsFactors = FALSE,
+  check.names = FALSE,
+  quote = "",
+  fill = TRUE,
+  comment.char = ""
+)
+
+if (ncol(ann_df) < 19) {
+  stop("HOMER file has ", ncol(ann_df), " columns; expected 19 (annotatePeaks.pl layout).")
+}
+
+# annotatePeaks.pl standard order (no header) — 1-indexed:
+#  1 PeakID
+#  8 Annotation
+# 11 Nearest PromoterID
+# 12 Entrez ID
+# 14 Nearest Refseq
+# 15 Nearest Ensembl
+# 16 Gene Name
+idx_peak <- 1L
+idx_ann  <- 8L
+idx_prom <- 11L
+idx_ent  <- 12L
+idx_ref  <- 14L
+idx_ens  <- 15L
+idx_name <- 16L
+
+# normalize blanks/"NA" to NA and trim whitespace
+clean_chr <- function(x) {
+  x <- trimws(as.character(x))
+  x[x %in% c("", "NA", "na", "Na", "N/A")] <- NA_character_
+  x
+}
+
+peak_id    <- clean_chr(ann_df[[idx_peak]])
+annotation <- clean_chr(ann_df[[idx_ann]])
+prom_id    <- clean_chr(ann_df[[idx_prom]])
+entrez_id  <- clean_chr(ann_df[[idx_ent]])
+refseq_id  <- clean_chr(ann_df[[idx_ref]])
+ensembl_id <- clean_chr(ann_df[[idx_ens]])
+gene_name  <- clean_chr(ann_df[[idx_name]])
+
+# Choose gene_id in a robust priority order:
+# Ensembl -> GeneName -> Entrez/LOC -> RefSeq -> PromoterID
+map_raw <- tibble(
+  peak_id    = peak_id,
+  annotation = annotation,
+  gene_id = dplyr::coalesce(
+    ensembl_id,
+    gene_name,
+    entrez_id,
+    refseq_id,
+    prom_id
+  )
+) %>%
+  filter(!is.na(peak_id), !is.na(annotation), !is.na(gene_id))
+
+# Keep ONLY non-exon
+map <- map_raw %>%
+  filter(!str_detect(annotation, regex(EXCL_RX, ignore_case = TRUE))) %>%
+  distinct(peak_id, gene_id)
+
+write.csv(map_raw %>% slice_head(n=20),
+          file.path(OUTDIR, "HOMER_preview_first20rows_mapped.csv"),
+          row.names = FALSE)
+write.csv(map,
+          file.path(OUTDIR, "PEAK_GENE_map_from_HOMER_nonExon.csv"),
+          row.names = FALSE)
+
+message("[info] HOMER rows read: ", nrow(map_raw))
+message("[info] non-exon peak-gene pairs kept: ", nrow(map))
+message("[info] exon rows excluded: ",
+        sum(str_detect(map_raw$annotation, regex(EXCL_RX, ignore_case=TRUE))))
+
+# require presence in matrices
+pk_present <- map$peak_id %in% rownames(atac)
+gn_present <- map$gene_id %in% rownames(rna)
+
+if (any(!pk_present)) write.csv(map[!pk_present,], file.path(OUTDIR, "UNMATCHED_peaks.csv"), row.names=FALSE)
+if (any(!gn_present)) write.csv(map[!gn_present,], file.path(OUTDIR, "UNMATCHED_genes.csv"), row.names=FALSE)
+
+map <- map[pk_present & gn_present, , drop=FALSE]
+if (nrow(map) == 0) stop("No valid peak/gene pairs after matching to ATAC/RNA matrices.")
+message("[info] pairs after matrix presence filter: ", nrow(map))
+
+# ---------- Spearman via Pearson-of-ranks ----------
+rank_rows <- function(M) t(apply(M, 1, function(v) rank(v, ties.method="average", na.last="keep")))
+row_center_scale <- function(M) {
+  mu <- rowMeans(M, na.rm=TRUE)
+  sdv <- apply(M, 1, function(x) sd(x, na.rm=TRUE))
+  sdv[!is.finite(sdv) | sdv==0] <- NA_real_
+  M <- sweep(M, 1, mu, FUN = "-")
+  M <- sweep(M, 1, sdv, FUN = "/")
+  M
+}
+
+message("[info] ranking + z-scoring rows…")
+atac_z <- row_center_scale(rank_rows(atac))
+rna_z  <- row_center_scale(rank_rows(rna))
+
+corr_all_genes <- function(zx, rna_z_mat) {
+  ok <- !is.na(zx)
+  if (!any(ok)) return(rep(NA_real_, nrow(rna_z_mat)))
+  zx_ok <- zx[ok]
+  yz <- rna_z_mat[, ok, drop=FALSE]
+  n_eff <- rowSums(!is.na(yz))
+  yz[is.na(yz)] <- 0
+  num <- as.numeric(yz %*% zx_ok)
+  denom <- (n_eff - 1)
+  r <- num / denom
+  r[denom <= 0] <- NA_real_
+  r
+}
+
+pk_levels   <- unique(map$peak_id)
+pk_to_rows  <- split(seq_len(nrow(map)), map$peak_id)
+gene_index  <- setNames(seq_len(nrow(rna_z)), rownames(rna_z))
+
+mc <- max(1, as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "1")))
+message("[info] computing empirical-null per peak with ", mc, " core(s)…")
+
+do_one_peak <- function(pk) {
+  zx <- atac_z[pk, ]
+  r_vec <- corr_all_genes(zx, rna_z)
+  rows <- pk_to_rows[[pk]]
+
+  out_list <- vector("list", length(rows))
+  G <- length(r_vec)
+  all_genes_idx <- seq_len(G)
+
+  for (i in seq_along(rows)) {
+    gene_id <- map$gene_id[rows[i]]
+    gi <- gene_index[[gene_id]]
+    rho_obs <- r_vec[gi]
+
+    if (is.na(rho_obs)) {
+      out_list[[i]] <- tibble(peak_id=pk, gene_id=gene_id, rho=NA_real_, z=NA_real_, p=NA_real_)
+      next
+    }
+
+    pool <- all_genes_idx[all_genes_idx != gi]
+    null_idx <- if (length(pool) < NULL_SIZE) sample(pool, NULL_SIZE, replace=TRUE) else sample(pool, NULL_SIZE, replace=FALSE)
+    null_r <- r_vec[null_idx]
+
+    mu <- mean(null_r, na.rm=TRUE)
+    sdv <- sd(null_r, na.rm=TRUE)
+
+    if (!is.finite(sdv) || sdv == 0) {
+      z <- NA_real_; p <- NA_real_
+    } else {
+      z <- (rho_obs - mu) / sdv
+      p <- 2 * pnorm(abs(z), lower.tail = FALSE)
+    }
+
+    out_list[[i]] <- tibble(peak_id=pk, gene_id=gene_id, rho=rho_obs, z=z, p=p)
+  }
+  bind_rows(out_list)
+}
+
+res <- bind_rows(mclapply(pk_levels, do_one_peak, mc.cores=mc))
+
+res_filt <- res %>%
+  filter(!is.na(p), p < P_MAX, !is.na(rho), rho >= RHO_MIN)
+
+all_out  <- file.path(OUTDIR, "correlations_empnull_all.csv")
+filt_out <- file.path(OUTDIR, sprintf("correlations_empnull_sig_p%.2f_rho%.2f.csv", P_MAX, RHO_MIN))
+write.csv(res, all_out, row.names=FALSE)
+write.csv(res_filt, filt_out, row.names=FALSE)
+
+sink(file.path(OUTDIR, "summary.txt"))
+cat("Stages:", paste(colnames(atac), collapse=", "), "\n")
+cat("ATAC matrix:", ATAC_MAT, "\n")
+cat("RNA matrix:", RNA_MAT, "\n")
+cat("HOMER file (no header):", HOMER_ANN, "\n")
+cat("EXCLUDE_ANN_REGEX:", EXCL_RX, "\n\n")
+cat("Pairs (post filters & matrix presence):", nrow(map), "\n")
+cat("Peaks:", length(pk_levels), "  Genes in RNA:", nrow(rna), "\n")
+cat("Kept (p<", P_MAX, " & rho>=", RHO_MIN, "): ", nrow(res_filt), "\n\n", sep="")
+cat("Rho summary (all pairs):\n")
+print(summary(res$rho))
+sink()
+
+message("[done] wrote:\n  ", all_out, "\n  ", filt_out,
+        "\n  ", file.path(OUTDIR, "PEAK_GENE_map_from_HOMER_nonExon.csv"),
+        "\n  ", file.path(OUTDIR, "HOMER_preview_first20rows_mapped.csv"),
+        "\n  ", file.path(OUTDIR, "summary.txt"))
+
+RSCRIPT

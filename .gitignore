@@ -1,0 +1,6 @@
+*.pyc
+__pycache__/
+core.*
+
+# Large local reference databases should be downloaded/generated outside Git.
+scripts/cross_species/eggnog/db/

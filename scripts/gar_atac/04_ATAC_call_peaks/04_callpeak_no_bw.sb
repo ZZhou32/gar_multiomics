@@ -1,0 +1,289 @@
+#!/bin/bash --login
+#SBATCH --job-name=call_peaks_per_stage
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.err
+#SBATCH --time=24:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=12
+#SBATCH --mem=128G
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+
+module purge
+module load MACS2/2.2.9.1-foss-2022b
+module load BEDTools/2.31.0-GCC-12.3.0
+module load SAMtools/1.18-GCC-12.3.0
+module load Python/3.10.8-GCCcore-12.3.0 2>/dev/null
+
+# ====================== CONFIG ======================
+LIST_FILE="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped/bams.lst"
+BAM_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped"
+
+PVAL="1e-2"
+THREADS="${SLURM_CPUS_PER_TASK:-12}"
+
+ROOT="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks"
+FINAL_PEAK_DIR="${ROOT}/peak"
+LOG_DIR="${ROOT}/slurm_logs"
+OUT_DIR="${ROOT}/out"
+
+NAIVE_SCRIPT="/mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/gar_atac/04_ATAC_call_peaks/naive_overlap_narrowpeak.py"
+BLACKLIST=""
+
+BAM_SUFFIX_REGEX='_sorted_no_mito_resorted_no_dup_uniq$'
+BAM_GLOB="*_sorted_no_mito_resorted_no_dup_uniq.bam"
+
+SKIP_IF_EXISTS=1
+MACS_PARALLEL="${MACS_PARALLEL:-4}"
+
+# If /mnt/research is full, still finish the job and leave outputs on scratch:
+COPY_TO_FINAL="${COPY_TO_FINAL:-1}"   # set to 0 to never copy
+FAIL_IF_COPY_FAIL="${FAIL_IF_COPY_FAIL:-0}"  # set to 1 to enforce copy success
+
+# ====================== SCRATCH / TMP ======================
+SCRATCH_ROOT="/mnt/scratch/zhouzeh2"
+SCRATCH="${SLURM_TMPDIR:-${SCRATCH_ROOT}/slurm_job_${SLURM_JOB_ID:-manual}}"
+
+mkdir -p "$SCRATCH"
+export TMPDIR="$SCRATCH"
+export TEMP="$SCRATCH"
+export TMP="$SCRATCH"
+export LC_ALL=C
+
+WORKDIR="${SCRATCH}/atac_peaks_work"
+PEAK_DIR="${WORKDIR}/peak"      # scratch: macs2 outputs
+BAM_WORK="${WORKDIR}/bam"       # scratch: pooled BAMs
+mkdir -p "$PEAK_DIR" "$BAM_WORK"
+
+mkdir -p "$FINAL_PEAK_DIR" "$LOG_DIR" "$OUT_DIR" "$(dirname "$LIST_FILE")"
+
+# ====================== LIST / SANITY ======================
+if [[ ! -s "$LIST_FILE" ]]; then
+  echo "[INFO] LIST_FILE missing/empty; generating: $LIST_FILE"
+  [[ -d "$BAM_DIR" ]] || { echo "[FATAL] BAM_DIR not found: $BAM_DIR" >&2; exit 2; }
+  find "$BAM_DIR" -type f -name "$BAM_GLOB" -print | sort > "$LIST_FILE"
+  [[ -s "$LIST_FILE" ]] || { echo "[FATAL] Generated LIST_FILE is empty. Check BAM_DIR and BAM_GLOB." >&2; exit 2; }
+fi
+
+[[ -s "$LIST_FILE"    ]] || { echo "[FATAL] LIST_FILE not found or empty: $LIST_FILE" >&2; exit 2; }
+[[ -f "$NAIVE_SCRIPT" ]] || { echo "[FATAL] Naive-overlap script not found: $NAIVE_SCRIPT" >&2; exit 2; }
+
+echo "[INFO] Host: $(hostname)"
+echo "[INFO] SLURM job: ${SLURM_JOB_ID:-NA}"
+echo "[INFO] Threads: $THREADS"
+echo "[INFO] MACS_PARALLEL: $MACS_PARALLEL"
+echo "[INFO] COPY_TO_FINAL: $COPY_TO_FINAL  (FAIL_IF_COPY_FAIL=$FAIL_IF_COPY_FAIL)"
+echo "[INFO] Scratch: $SCRATCH"
+echo "[INFO] Workdir: $WORKDIR"
+echo "[INFO] Scratch peak: $PEAK_DIR"
+echo "[INFO] Final peak:   $FINAL_PEAK_DIR"
+
+wc -l "$LIST_FILE" || true
+head -5 "$LIST_FILE" || true
+
+# ====================== HELPERS ======================
+
+# Copy output to /mnt/research if possible; DO NOT break the pipeline if /mnt/research is full (default).
+finalize_file () {
+  local src="$1"
+  local dest="$2"
+
+  [[ -s "$src" ]] || { echo "[FATAL] finalize missing/empty: $src" >&2; exit 10; }
+
+  if [[ "$COPY_TO_FINAL" -ne 1 ]]; then
+    echo "[FINALIZE] COPY_TO_FINAL=0; leaving in scratch: $src"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$dest")"
+
+  if cp -f "$src" "$dest"; then
+    echo "[FINALIZE] copied -> $dest"
+    return 0
+  fi
+
+  echo "[WARN] Could not copy to final destination (quota/full?): $dest" >&2
+  echo "[WARN] Keeping output in scratch: $src" >&2
+  if [[ "$FAIL_IF_COPY_FAIL" -eq 1 ]]; then
+    echo "[FATAL] Copy to final failed and FAIL_IF_COPY_FAIL=1" >&2
+    exit 11
+  fi
+  return 0
+}
+
+parse_cohort_stage () {
+  local base="$1"
+  local cohort stage
+  cohort="$(echo "$base" | sed -E 's/^.*Gar_ATAC_(.+)_([0-9]{2}-[0-9]{2}).*$/\1/')"
+  stage="$(echo "$base"  | sed -E 's/^.*_([0-9]{2}-[0-9]{2}).*$/\1/')"
+  echo "${cohort}"$'\t'"${stage}"
+}
+
+# Per-replicate MACS2 on scratch, then best-effort copy to final.
+run_replicate () {
+  local BAM="$1"
+
+  local base_noext sample np final_np
+  base_noext="$(basename "$BAM" .bam)"
+  sample="$(echo "$base_noext" | sed -E "s/${BAM_SUFFIX_REGEX}//")"
+
+  np="${PEAK_DIR}/${sample}_peaks.narrowPeak"
+  final_np="${FINAL_PEAK_DIR}/${sample}_peaks.narrowPeak"
+
+  # Skip based on SCRATCH outputs (robust even if /mnt/research is full)
+  if [[ $SKIP_IF_EXISTS -eq 1 && -s "$np" ]]; then
+    echo "[SKIP] replicate scratch outputs exist: $np"
+  else
+    echo "[MACS2] replicate: $sample"
+    macs2 callpeak \
+      -t "$BAM" \
+      -n "$sample" \
+      --outdir "$PEAK_DIR" \
+      -f BAMPE \
+      --keep-dup all \
+      --nomodel --shift -37 --extsize 75 \
+      --pvalue "$PVAL" -g 1200570847
+
+    # You said you don't need summits: delete them to save space
+    rm -f "${PEAK_DIR}/${sample}_summits.bed" 2>/dev/null || true
+  fi
+
+  [[ -s "$np" ]] || { echo "[FATAL] Missing replicate narrowPeak (scratch): $np" >&2; exit 4; }
+  finalize_file "$np" "$final_np"
+}
+
+# ====================== GROUP BAMs ======================
+declare -A GROUP_BAMS GROUP_LABEL
+
+while IFS= read -r BAM; do
+  [[ -z "${BAM// /}" ]] && continue
+  [[ ! -s "$BAM" ]] && { echo "[WARN] Missing BAM: $BAM"; continue; }
+
+  base="$(basename "$BAM")"
+  read -r cohort stage < <(parse_cohort_stage "$base")
+
+  if [[ -z "$cohort" || -z "$stage" || "$cohort" == "$base" || "$stage" == "$base" ]]; then
+    echo "[WARN] Could not parse cohort/stage from: $base"
+    continue
+  fi
+
+  key="${cohort}_${stage}"
+  GROUP_BAMS["$key"]+="${BAM}"$'\n'
+  GROUP_LABEL["$key"]="Gar_ATAC_${cohort}_${stage}"
+done < "$LIST_FILE"
+
+if [[ ${#GROUP_BAMS[@]} -eq 0 ]]; then
+  echo "[FATAL] No groups were formed. Check filename patterns and LIST_FILE contents." >&2
+  exit 3
+fi
+
+# ====================== PER-GROUP PROCESSING ======================
+for key in "${!GROUP_BAMS[@]}"; do
+  label="${GROUP_LABEL[$key]}"
+
+  echo "================================================"
+  echo "[PROCESSING GROUP] $label"
+  echo "================================================"
+
+  mapfile -t BAMS < <(printf "%s" "${GROUP_BAMS[$key]}" | grep -v '^$')
+  (( ${#BAMS[@]} > 0 )) || { echo "[WARN] No BAMs in group $label; skipping."; continue; }
+
+  printf '[INFO] Replicates (%d):\n' "${#BAMS[@]}"
+  printf '  - %s\n' "${BAMS[@]}"
+
+  # ---- 1) Per-replicate MACS2 in parallel (SCRATCH) ----
+  REP_NP_SCRATCH=()
+
+  active=0
+  for BAM in "${BAMS[@]}"; do
+    base_noext="$(basename "$BAM" .bam)"
+    sample="$(echo "$base_noext" | sed -E "s/${BAM_SUFFIX_REGEX}//")"
+    REP_NP_SCRATCH+=( "${PEAK_DIR}/${sample}_peaks.narrowPeak" )
+
+    (
+      set -euo pipefail
+      run_replicate "$BAM"
+    ) &
+
+    ((active++))
+    if (( active >= MACS_PARALLEL )); then
+      wait -n
+      ((active--))
+    fi
+  done
+  wait
+
+  for f in "${REP_NP_SCRATCH[@]}"; do
+    [[ -s "$f" ]] || { echo "[FATAL] Missing replicate SCRATCH narrowPeak: $f" >&2; exit 4; }
+  done
+
+  # ---- 2) Pooled BAM in SCRATCH + pooled MACS2 in SCRATCH ----
+  POOLED_SORTED="${BAM_WORK}/${label}_pooled.sorted.bam"
+  POOLED_BAM="${BAM_WORK}/${label}_pooled.bam"
+
+  if [[ $SKIP_IF_EXISTS -eq 1 && -s "$POOLED_SORTED" && -s "${POOLED_SORTED}.bai" ]]; then
+    echo "[SKIP] pooled BAM+index exist (scratch): $POOLED_SORTED"
+  else
+    if (( ${#BAMS[@]} > 1 )); then
+      echo "[SAMTOOLS] merge -> sort -> ${POOLED_SORTED}"
+      samtools merge -@ "$THREADS" -f -u - "${BAMS[@]}" \
+        | samtools sort -@ "$THREADS" -T "$SCRATCH/${label}.sorttmp" -o "$POOLED_SORTED" -
+      samtools index -@ "$THREADS" "$POOLED_SORTED"
+    else
+      echo "[INFO] Single replicate; using that BAM as pooled."
+      samtools sort -@ "$THREADS" -T "$SCRATCH/${label}.sorttmp" -o "$POOLED_SORTED" "${BAMS[0]}"
+      samtools index -@ "$THREADS" "$POOLED_SORTED"
+    fi
+  fi
+  ln -sf "$POOLED_SORTED" "$POOLED_BAM"
+
+  pooled_np="${PEAK_DIR}/${label}_pooled_peaks.narrowPeak"
+  pooled_np_final="${FINAL_PEAK_DIR}/${label}_pooled_peaks.narrowPeak"
+
+  if [[ $SKIP_IF_EXISTS -eq 1 && -s "$pooled_np" ]]; then
+    echo "[SKIP] pooled scratch outputs exist: $pooled_np"
+  else
+    echo "[MACS2] pooled: ${label}_pooled"
+    macs2 callpeak \
+      -t "$POOLED_BAM" -f BAMPE \
+      -n "${label}_pooled" \
+      --outdir "$PEAK_DIR" \
+      --keep-dup all --shift -37 --extsize 75 \
+      --nomodel --pvalue "$PVAL" -g 1200570847
+
+    rm -f "${PEAK_DIR}/${label}_pooled_summits.bed" 2>/dev/null || true
+  fi
+
+  [[ -s "$pooled_np" ]] || { echo "[FATAL] Missing pooled narrowPeak (scratch): $pooled_np" >&2; exit 5; }
+  finalize_file "$pooled_np" "$pooled_np_final"
+
+  # ---- 3) Naive overlap CONSENSUS using SCRATCH inputs ----
+  replicated_np_scratch="${PEAK_DIR}/${label}_replicated_naive.narrowPeak"
+  replicated_np_final="${FINAL_PEAK_DIR}/${label}_replicated_naive.narrowPeak"
+
+  echo "[NAIVE] pooled (scratch) = $pooled_np"
+  printf "[NAIVE] replicates (scratch):\n%s\n" "${REP_NP_SCRATCH[@]}"
+
+  if [[ $SKIP_IF_EXISTS -eq 1 && -s "$replicated_np_scratch" ]]; then
+    echo "[SKIP] replicated peaks exist (scratch): $replicated_np_scratch"
+  else
+    cmd=( python3 "$NAIVE_SCRIPT" --pooled "$pooled_np" --reps "${REP_NP_SCRATCH[@]}" --out "$replicated_np_scratch" )
+    if [[ -n "${BLACKLIST}" && -s "${BLACKLIST}" ]]; then
+      cmd+=( --blacklist "$BLACKLIST" )
+      echo "[NAIVE] using blacklist: $BLACKLIST"
+    fi
+    "${cmd[@]}"
+  fi
+
+  [[ -s "$replicated_np_scratch" ]] || { echo "[FATAL] Naive-overlap produced empty file (scratch): $replicated_np_scratch" >&2; exit 6; }
+  finalize_file "$replicated_np_scratch" "$replicated_np_final"
+
+  echo "[OK] $label replicated peaks:"
+  echo "     scratch: $replicated_np_scratch"
+  echo "     final:   $replicated_np_final"
+done
+
+echo "[DONE] All groups complete."
+echo "[NOTE] If /mnt/research was full, outputs remain under: $WORKDIR"

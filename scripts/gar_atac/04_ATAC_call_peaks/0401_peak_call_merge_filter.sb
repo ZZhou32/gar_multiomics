@@ -1,0 +1,175 @@
+#!/bin/bash --login
+#SBATCH --job-name=gar_atac_dispatch
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.err
+#SBATCH --time=01:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=4G
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+module purge
+module load MACS2/2.2.9.1-foss-2022b
+module load BEDTools/2.31.0-GCC-12.3.0 2>/dev/null || module load BEDTools/2.31.0-GCC-12.2.0 2>/dev/null || true
+module load SAMtools/1.18-GCC-12.3.0 2>/dev/null || module load SAMtools/1.17-GCC-12.2.0 2>/dev/null || module load SAMtools/1.19.2-GCC-13.2.0 2>/dev/null || true
+# Ensure samtools is available; fail early if not
+if ! command -v samtools >/dev/null 2>&1; then
+  echo "[FATAL] samtools not available in PATH after module load" >&2
+  exit 1
+fi
+module load UCSC_Tools/19.4.2024-linux-x86_64
+module load Python/3.10.8-GCCcore-12.3.0 2>/dev/null || module load Python/3.10.8-GCCcore-12.2.0 2>/dev/null || true
+module load R/4.3.2-gfbf-2023a 2>/dev/null || true
+
+# ==============================================================================
+# CONFIG
+# ==============================================================================
+
+LIST_FILE="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped/bams.lst"
+BAM_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped"
+CHROMS="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1.chrom.sizes"
+
+ROOT="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks"
+FINAL_PEAK_DIR="${ROOT}/peak"
+FINAL_BW_DIR="${ROOT}/bigwig"
+JOB_SCRIPT_DIR="${ROOT}/sbatch_jobs"
+OUT_DIR="${ROOT}/out"
+
+QVAL="5e-2"
+GENOME_SIZE="827686832"
+THREADS="12"
+SORT_MEM="6G"
+BAM_SUFFIX_REGEX='_sorted_no_mito_resorted_no_dup_uniq$'
+BAM_GLOB="*_sorted_no_mito_resorted_no_dup_uniq.bam"
+SKIP_IF_EXISTS="${SKIP_IF_EXISTS:-0}"
+KEEP_MACS_SUMMITS="${KEEP_MACS_SUMMITS:-1}"
+
+mkdir -p "$FINAL_PEAK_DIR" "$FINAL_BW_DIR" "$JOB_SCRIPT_DIR" "$OUT_DIR" "$(dirname "$LIST_FILE")"
+
+# ==============================================================================
+# SANITY
+# ==============================================================================
+
+if [[ ! -s "$LIST_FILE" ]]; then
+  echo "[INFO] LIST_FILE missing/empty; generating: $LIST_FILE"
+  [[ -d "$BAM_DIR" ]] || { echo "[FATAL] BAM_DIR not found: $BAM_DIR" >&2; exit 2; }
+  find "$BAM_DIR" -type f -name "$BAM_GLOB" -print | sort > "$LIST_FILE"
+  [[ -s "$LIST_FILE" ]] || { echo "[FATAL] Generated LIST_FILE is empty. Check BAM_DIR and BAM_GLOB." >&2; exit 2; }
+fi
+
+[[ -s "$LIST_FILE" ]] || { echo "[FATAL] LIST_FILE not found/empty: $LIST_FILE" >&2; exit 2; }
+[[ -s "$CHROMS"    ]] || { echo "[FATAL] CHROMS not found/empty: $CHROMS" >&2; exit 2; }
+
+JOB_OUTPUT_DIR="$OUT_DIR"
+
+mkdir -p "$JOB_OUTPUT_DIR"
+
+echo "[INFO] Host: $(hostname)"
+echo "[INFO] SLURM job: ${SLURM_JOB_ID:-NA}"
+echo "[INFO] Dispatching one sbatch job per BAM"
+echo "[INFO] LIST_FILE: $LIST_FILE"
+echo "[INFO] Final peak dir: $FINAL_PEAK_DIR"
+echo "[INFO] Final bigwig dir: $FINAL_BW_DIR"
+echo "[INFO] Job script dir: $JOB_SCRIPT_DIR"
+
+wc -l "$LIST_FILE" || true
+head -5 "$LIST_FILE" || true
+
+make_job_script() {
+  local bam="$1"
+  local base_noext sample jobfile
+
+  base_noext="$(basename "$bam" .bam)"
+  sample="$(echo "$base_noext" | sed -E "s/${BAM_SUFFIX_REGEX}//")"
+  jobfile="${JOB_SCRIPT_DIR}/${sample}_macs2.sbatch"
+
+  cat > "$jobfile" <<'JOB_EOF'
+#!/bin/bash --login
+#SBATCH --job-name=gar_atac_rep_${sample}
+#SBATCH --output=${OUT_DIR}/${sample}_macs2_%j.out
+#SBATCH --error=${OUT_DIR}/${sample}_macs2_%j.err
+#SBATCH --time=12:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=${THREADS}
+#SBATCH --mem=24G
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+set -euo pipefail
+
+module purge
+module load MACS2/2.2.9.1-foss-2022b
+module load BEDTools/2.31.0-GCC-12.3.0 2>/dev/null || module load BEDTools/2.31.0-GCC-12.2.0 2>/dev/null || true
+module load SAMtools/1.18-GCC-12.3.0 2>/dev/null || module load SAMtools/1.17-GCC-12.2.0 2>/dev/null || module load SAMtools/1.19.2-GCC-13.2.0 2>/dev/null || true
+if ! command -v samtools >/dev/null 2>&1; then
+  echo "[FATAL] samtools not available in PATH after module load" >&2
+  exit 1
+fi
+module load UCSC_Tools/19.4.2024-linux-x86_64
+module load Python/3.10.8-GCCcore-12.3.0 2>/dev/null || module load Python/3.10.8-GCCcore-12.2.0 2>/dev/null || true
+
+BAM="$bam"
+SAMPLE="$sample"
+PEAK_DIR="$FINAL_PEAK_DIR"
+BW_DIR="$FINAL_BW_DIR"
+CHROMS="$CHROMS"
+QVAL="$QVAL"
+GENOME_SIZE="$GENOME_SIZE"
+THREADS="$THREADS"
+SORT_MEM="$SORT_MEM"
+SKIP_IF_EXISTS="$SKIP_IF_EXISTS"
+KEEP_MACS_SUMMITS="$KEEP_MACS_SUMMITS"
+
+mkdir -p "\$PEAK_DIR" "\$BW_DIR"
+np="\$PEAK_DIR/\${SAMPLE}_peaks.narrowPeak"
+bdg="\$PEAK_DIR/\${SAMPLE}_treat_pileup.bdg"
+summit="\$PEAK_DIR/\${SAMPLE}_summits.bed"
+bw="\$BW_DIR/\${SAMPLE}.rpm.bw"
+
+if [[ \$SKIP_IF_EXISTS -eq 1 && -s "\$np" && -s "\$bdg" ]]; then
+  echo "[SKIP] replicate outputs exist: \$np and \$bdg"
+else
+  echo "[MACS2] replicate: \$SAMPLE"
+  macs2 callpeak     -t "\$BAM"     -n "\$SAMPLE"     --outdir "\$PEAK_DIR"     -f BAMPE     --keep-dup all     --nomodel --shift -37 --extsize 75     -q "\$QVAL" -g "\$GENOME_SIZE"     --call-summits     -B
+fi
+
+if [[ "\$KEEP_MACS_SUMMITS" -ne 1 ]]; then
+  rm -f "\$summit" 2>/dev/null || true
+fi
+
+if [[ -s "\$bdg" ]]; then
+  sort --parallel="\$THREADS" -S "\$SORT_MEM" -k1,1 -k2,2n "\$bdg" > "\$PEAK_DIR/\${SAMPLE}.sorted.bdg"
+  bedClip "\$PEAK_DIR/\${SAMPLE}.sorted.bdg" "\$CHROMS" "\$PEAK_DIR/\${SAMPLE}.clip.bdg"
+  bedGraphToBigWig "\$PEAK_DIR/\${SAMPLE}.clip.bdg" "\$CHROMS" "\$bw"
+  rm -f "\$PEAK_DIR/\${SAMPLE}.sorted.bdg" "\$PEAK_DIR/\${SAMPLE}.clip.bdg"
+else
+  echo "[WARN] bedGraph missing; skipping BigWig: \$bdg"
+fi
+
+echo "[DONE] replicate job completed for \$SAMPLE"
+JOB_EOF
+
+  echo "$jobfile"
+}
+
+submit_job() {
+  local jobfile="$1"
+  if sbatch "$jobfile" >/dev/null 2>&1; then
+    echo "[SUBMIT] $jobfile"
+  else
+    echo "[ERROR] Failed to submit job: $jobfile" >&2
+  fi
+}
+
+while IFS= read -r BAM; do
+  [[ -z "${BAM// /}" ]] && continue
+  [[ ! -s "$BAM" ]] && { echo "[WARN] Missing BAM: $BAM"; continue; }
+
+  jobfile="$(make_job_script "$BAM")"
+  submit_job "$jobfile"
+done < "$LIST_FILE"
+
+echo "[DONE] Submitted all replicate MACS2 jobs."

@@ -1,0 +1,55 @@
+#!/bin/bash --login
+#SBATCH --job-name=homer_annotate_all_Peaks
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=64G
+#SBATCH --time=09:00:00
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/homer_annotations/out/%x-%j.SLURMout
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/homer_annotations/out/%x-%j.SLURMerr
+
+set -euo pipefail
+
+module purge
+module load Homer/4.11-GCC-12.3.0
+
+# -------------------- INPUTS --------------------
+#PEAKS_BED="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/peaks.NONCODING.pad50.wholePeaks.bed"  # BED4: chr start end stageCount
+#PEAKS_BED="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/peaks.sorted.bed"
+PEAKS_BED="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/genome_wide/Corces_peaks.NONCODING.pad50.wholePeaks.bed"
+# PEAKS_BED="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/peak_universe_test/corces_iterative_overlap/whole_embryo/Gar_ATAC_whole_embryo_iterativeOverlap_ext250_spm5_rule2.bed"
+GENOME_FA="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna"
+GTF="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf"
+
+OUTDIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/homer_annotations/output/noncoding_OCR"
+PREFIX="Corces_ncOCR"
+
+mkdir -p "$OUTDIR"
+
+# -------------------- MAKE BED5 FOR HOMER --------------------
+# Keep cols 1-3 as coordinates, create a unique PeakID in col4, and keep stageCount in col5.
+PEAKS_NAMED="${OUTDIR}/${PREFIX}.named.bed5"
+
+awk 'BEGIN{OFS="\t"}{
+  peak_id = $1 ":" $2 "-" $3;
+  stage_n = (NF>=4 && $4!="" ? $4 : "NA");
+  print $1, $2, $3, peak_id, stage_n
+}' "$PEAKS_BED" > "$PEAKS_NAMED"
+
+# -------------------- HOMER ANNOTATION --------------------
+ANN_TSV="${OUTDIR}/${PREFIX}.annotated.bed5.tsv"
+ANN_STATS="${OUTDIR}/${PREFIX}.annStats.txt"
+
+annotatePeaks.pl "$PEAKS_NAMED" "$GENOME_FA" \
+  -gtf "$GTF" \
+  -annStats "$ANN_STATS" \
+  > "$ANN_TSV"
+
+
+echo "Job completed: $(date)"
+echo "Named BED5:   $PEAKS_NAMED"
+echo "Annotated:    $ANN_TSV"
+echo "AnnStats:     $ANN_STATS"
+

@@ -1,0 +1,37 @@
+## to download and to read about salmon:
+# https://combine-lab.github.io/alevin-tutorial/2019/selective-alignment/
+# https://salmon.readthedocs.io/en/latest/salmon.html#using-salmon
+
+
+## concatanate the two files to get genotome
+# the gtf files comes first and then the genome file
+
+wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/040/954/835/GCF_040954835.1_fLepOcu1.hap2/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf.gz
+wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/040/954/835/GCF_040954835.1_fLepOcu1.hap2/GCF_040954835.1_fLepOcu1.hap2_genomic.fna.gz
+cat /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf.gz /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna.gz > /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/gar_gentrome.fa.gz
+wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/040/954/835/GCF_040954835.1_fLepOcu1.hap2/GCF_040954835.1_fLepOcu1.hap2_genomic.gff.gz
+# get the decoys
+grep "^>" <(gunzip -c /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna.gz) | cut -d " " -f 1 > /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/decoys.txt
+sed -i.bak -e 's/>//g' /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_RNA_salmon/decoys.txt
+
+
+
+gunzip /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna.gz
+gunzip /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.gtf.gz
+gunzip /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.gff.gz
+GENOME=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_genomic.fna
+ANNOT=/mnt/research/FishEvoDevoGeno/allbowfinSRA/GCF_036373705.1_fAmiCal2.hap1_genomic.gff  
+TXFA=Amia_calva.transcripts.fa
+
+# requires gffread (often from StringTie suite)
+module load gffread/0.12.7-GCCcore-12.3.0
+
+gffread -g "$GENOME" -w "$TXFA" -T "$ANNOT" 
+
+# sanity check
+grep -c '^>' "$TXFA"   # expect thousands+
+
+# then same as above:
+grep '^>' "$GENOME" | sed 's/^>//; s/ .*//' > decoys.txt
+cat "$TXFA" "$GENOME" > gentrome.fa
+salmon index -t gentrome.fa -d decoys.txt -i "$IDX" -k 31 -p 8

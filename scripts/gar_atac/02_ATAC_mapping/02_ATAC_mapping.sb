@@ -1,0 +1,72 @@
+#!/bin/bash --login
+#SBATCH --job-name=ATAC_mapping
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=8            # adjust if needed
+#SBATCH --mem=32G                    # per-task memory
+#SBATCH --time=24:00:00
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped/out/%x_%A_%a.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped/out/%x_%A_%a.err
+#SBATCH --array=1-22       ## change this number to match sample numbver
+
+set -euo pipefail
+
+# ------------ paths you may tweak ------------
+DIR_IN="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_qc"
+DIR_OUT="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped"
+BOWTIE2_INDEX="/mnt/research/FishEvoDevoGeno/raw_reads_4_tony/index_genome/fLepOcu1hap2"
+# --------------------------------------------
+
+module purge
+module load Bowtie2/2.5.1-GCC-12.3.0
+module load SAMtools/1.18-GCC-12.3.0
+
+# Create output dirs if missing
+mkdir -p "${DIR_OUT}/logs"
+
+# Build the sample list once per array task
+mapfile -t SAMPLES < <(ls -1 "${DIR_IN}"/*_R1clean.fq)
+if [[ ${#SAMPLES[@]} -eq 0 ]]; then
+  echo "No *_R1clean.fq files found in ${DIR_IN}" >&2
+  exit 1
+fi
+
+# Pick this task's sample (1-indexed)
+IDX=$(( SLURM_ARRAY_TASK_ID - 1 ))
+if (( IDX < 0 || IDX >= ${#SAMPLES[@]} )); then
+  echo "SLURM_ARRAY_TASK_ID ${SLURM_ARRAY_TASK_ID} is out of range 1..${#SAMPLES[@]}" >&2
+  exit 1
+fi
+
+R1="${SAMPLES[$IDX]}"
+BASE=$(basename "${R1}" "_R1clean.fq")
+R2="${DIR_IN}/${BASE}_R2clean.fq"
+BAM_OUT="${DIR_OUT}/${BASE}_sorted.bam"
+
+# Quick checks
+if [[ ! -f "${R2}" ]]; then
+  echo "Missing mate file: ${R2}" >&2
+  exit 1
+fi
+if [[ ! -f "${BOWTIE2_INDEX}.1.bt2" && ! -f "${BOWTIE2_INDEX}.1.bt2l" ]]; then
+  echo "Bowtie2 index missing or mis-specified at ${BOWTIE2_INDEX}" >&2
+  exit 1
+fi
+
+echo "[$(date)] Task ${SLURM_ARRAY_TASK_ID}: mapping ${BASE}"
+echo "Using ${SLURM_CPUS_PER_TASK} threads"
+
+# Map -> BAM(uncompressed) -> sort -> BAM
+# Uncompressed (-u) speeds the pipe; sort writes final BAM with -o
+bow1tie2 --very-sensitive \
+  -p "${SLURM_CPUS_PER_TASK}" \
+  -x "${BOWTIE2_INDEX}" \
+  -1 "${R1}" \
+  -2 "${R2}" \
+| samtools view -u \
+| samtools sort -@ "${SLURM_CPUS_PER_TASK}" -o "${BAM_OUT}"
+
+# Optional sanity check
+samtools quickcheck -v "${BAM_OUT}" && echo "BAM OK: ${BAM_OUT}"
+
+echo "[$(date)] Done ${BASE}"

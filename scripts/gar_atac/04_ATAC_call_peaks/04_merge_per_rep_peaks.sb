@@ -1,0 +1,112 @@
+#!/bin/bash --login
+#SBATCH --job-name=peaks_inAtLeast_2_Stages
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/out/%x_%j.err
+#SBATCH --time=06:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=zhouzeh2@msu.edu
+
+module purge
+module load BEDTools/2.31.0-GCC-12.3.0
+
+# -------------------- CONFIG --------------------
+LIST_FILE="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped/bams.lst"
+PEAK_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/peak"
+
+MIN_STAGES=2
+BLACKLIST=""   # optional BED; leave empty to skip
+
+
+
+[[ -s "$LIST_FILE" ]] || { echo "[FATAL] LIST_FILE not found/empty: $LIST_FILE"; exit 2; }
+
+SCRATCH_ROOT="${TMPDIR:-/tmp}"
+TMP_WORKDIR="$(mktemp -d "$SCRATCH_ROOT/peaks_inAtLeast2Stages.XXXXXX")"
+trap 'rm -rf "$TMP_WORKDIR"' EXIT
+
+# Optional: blacklist filter (A minus B)
+blfilt_if_set () {
+  local infile="$1" outfile="$2"
+  if [[ -n "$BLACKLIST" && -s "$BLACKLIST" && -s "$infile" ]]; then
+    bedtools intersect -v -a "$infile" -b "$BLACKLIST" > "$outfile"
+  else
+    cp --no-preserve=ownership,mode "$infile" "$outfile" 2>/dev/null || cat "$infile" > "$outfile"
+  fi
+}
+
+# -------------------- DISCOVER COHORT/STAGE FROM BAM LIST --------------------
+declare -A COHORT_TO_STAGES   # cohort -> newline-delimited stages
+
+while IFS= read -r BAM; do
+  [[ -z "${BAM// /}" ]] && continue
+  base="$(basename "$BAM")"
+
+  cohort="$(echo "$base" | sed -E 's/^.*Gar_ATAC_(.+)_([0-9]{2}-[0-9]{2}).*$/\1/')" || cohort=""
+  stage="$(echo "$base"  | sed -E 's/^.*_([0-9]{2}-[0-9]{2}).*$/\1/')" || stage=""
+
+  if [[ -z "$cohort" || -z "$stage" || "$cohort" == "$base" || "$stage" == "$base" ]]; then
+    echo "[WARN] Could not parse cohort/stage from: $base"
+    continue
+  fi
+
+  # de-duplicate stages per cohort
+  if ! printf "%s" "${COHORT_TO_STAGES[$cohort]-}" | grep -qx "$stage"; then
+    COHORT_TO_STAGES["$cohort"]+="${stage}"$'\n'
+  fi
+done < "$LIST_FILE"
+
+echo "[INFO] Cohorts discovered: ${#COHORT_TO_STAGES[@]}"
+
+# -------------------- METHOD: KEEP PEAKS PRESENT IN >= MIN_STAGES --------------------
+# Definition:
+# 1) Take pooled peaks per stage: ${PEAK_DIR}/Gar_ATAC_${cohort}_${stage}_pooled_peaks.narrowPeak
+# 2) Convert to BED3 + stage label, concatenate across stages
+# 3) bedtools merge with -o count_distinct on stage labels
+# 4) Keep merged intervals with distinct-stage-count >= MIN_STAGES
+
+for cohort in "${!COHORT_TO_STAGES[@]}"; do
+  mapfile -t stages < <(printf "%s" "${COHORT_TO_STAGES[$cohort]}" | awk 'NF' | sort -V)
+
+  echo "====================================================="
+  echo "[COHORT] $cohort"
+  echo "[INFO] Stages: ${stages[*]}"
+
+  staged_beds=()
+  for st in "${stages[@]}"; do
+    np="${PEAK_DIR}/Gar_ATAC_${cohort}_${st}_replicated_naive.narrowPeak"
+    if [[ ! -s "$np" ]]; then
+      echo "[WARN] Missing pooled narrowPeak, skipping stage: $np"
+      continue
+    fi
+
+    out_bed="${TMP_WORKDIR}/${cohort}.${st}.bed"
+    # BED3 + stage label (col4) for count_distinct
+    awk -v s="$st" 'BEGIN{OFS="\t"} {print $1,$2,$3,s}' "$np" > "$out_bed"
+    staged_beds+=( "$out_bed" )
+  done
+
+  if (( ${#staged_beds[@]} < MIN_STAGES )); then
+    echo "[WARN] Only ${#staged_beds[@]} stage(s) with pooled peaks for cohort '$cohort' (need >= ${MIN_STAGES}). Skipping."
+    continue
+  fi
+
+  merged_counts="${TMP_WORKDIR}/${cohort}.merged_with_counts.bed"
+  cat "${staged_beds[@]}" \
+    | sort -k1,1 -k2,2n \
+    | bedtools merge -i - -c 4 -o count_distinct \
+    > "$merged_counts"
+
+  out_raw="${PEAK_DIR}/Gar_ATAC_${cohort}_peaks_inAtLeast${MIN_STAGES}Stages.bed"
+  awk -v k="$MIN_STAGES" 'BEGIN{OFS="\t"} $4>=k {print $1,$2,$3,$4}' "$merged_counts" > "$out_raw"
+
+  out_final="${PEAK_DIR}/Gar_ATAC_${cohort}_peaks_inAtLeast${MIN_STAGES}Stages.blfilt.bed"
+  blfilt_if_set "$out_raw" "$out_final"
+
+  echo "[OK] $(wc -l < "$out_final") intervals -> $out_final"
+done
+
+echo "[DONE] Kept peaks present in >= ${MIN_STAGES} stages (per cohort)."

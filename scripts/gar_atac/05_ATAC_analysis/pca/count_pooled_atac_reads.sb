@@ -1,0 +1,75 @@
+#!/bin/bash --login
+#SBATCH --job-name=ATAC_peak_counts_pooled
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=16G
+#SBATCH --time=04:00:00
+#SBATCH --array=1-10
+#SBATCH --output=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/out/%x_%A_%a.out
+#SBATCH --error=/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/out/%x_%A_%a.err
+
+module purge
+module load BEDTools/2.31.0-GCC-12.3.0
+
+# -------------------- PATHS --------------------
+PEAKS_RAW="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_peaks/peak/Gar_ATAC_whole_embryo_peaks_inAtLeast2Stages.bed"
+GENOME_SIZES="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1.chrom.sizes"
+
+BAM_DIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_mapped"
+
+OUTDIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/output"
+LOGDIR="/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_ATAC_analysis/pca/out"
+mkdir -p "$OUTDIR" "$LOGDIR"
+
+POOLED_LIST="${OUTDIR}/pooled_bams.lst"
+
+# -------------------- BUILD POOLED LIST (stable) --------------------
+shopt -s nullglob
+pooled=( "$BAM_DIR"/*_pooled.sorted.bam )
+
+if [[ "${#pooled[@]}" -eq 0 ]]; then
+  echo "[ERROR] No pooled BAMs found in: $BAM_DIR  (pattern: *_pooled.sorted.bam)"
+  exit 1
+fi
+
+# Write sorted list for reproducibility
+printf "%s\n" "${pooled[@]}" | sort > "$POOLED_LIST"
+
+NUM=$(wc -l < "$POOLED_LIST")
+echo "[INFO] Found $NUM pooled BAMs"
+echo "[INFO] Pooled list: $POOLED_LIST"
+
+# -------------------- ARRAY RANGE GUARD --------------------
+if [[ "$SLURM_ARRAY_TASK_ID" -lt 1 || "$SLURM_ARRAY_TASK_ID" -gt "$NUM" ]]; then
+  echo "[ERROR] SLURM_ARRAY_TASK_ID=$SLURM_ARRAY_TASK_ID out of range 1..$NUM"
+  exit 1
+fi
+
+POOLED_BAM="$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$POOLED_LIST")"
+
+# -------------------- SAMPLE NAME FROM SUFFIX --------------------
+# Use the string before "_pooled.sorted.bam"
+pooled_sample="$(basename "$POOLED_BAM" | sed -E 's/_pooled\.sorted\.bam$//')"
+
+echo "[INFO] Task ${SLURM_ARRAY_TASK_ID}/${NUM}"
+echo "[INFO] Pooled BAM: $POOLED_BAM"
+echo "[INFO] pooled_sample: $pooled_sample"
+
+# -------------------- SORT PEAKS (GENOME-AWARE) --------------------
+PEAKS_SORTED="$OUTDIR/Gar_ATAC_whole_embryo_peaks_inAtLeast2Stages.sorted.bed"
+
+if [[ ! -s "$PEAKS_SORTED" ]]; then
+  bedtools sort -g "$GENOME_SIZES" -i "$PEAKS_RAW" > "$PEAKS_SORTED"
+fi
+
+# -------------------- COUNT (POOLED BAM) --------------------
+OUT_TSV="$OUTDIR/${pooled_sample}.pooled.counts.tsv"
+
+bedtools coverage -sorted -g "$GENOME_SIZES" \
+  -a "$PEAKS_SORTED" \
+  -b "$POOLED_BAM" \
+  -counts \
+  > "$OUT_TSV"
+
+echo "[DONE] Wrote: $OUT_TSV"

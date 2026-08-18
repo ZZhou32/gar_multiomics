@@ -1,0 +1,38 @@
+mamba create -n eggnog_mapper -c conda-forge -c bioconda eggnog-mapper diamond
+conda activate eggnog_mapper
+
+which emapper.py
+which download_eggnog_data.py
+
+cd /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files
+wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/040/954/835/GCF_040954835.1_fLepOcu1.hap2/GCF_040954835.1_fLepOcu1.hap2_protein.faa.gz
+
+cd /mnt/research/FishEvoDevoGeno/gar_multiomics/scripts/cross_species/eggnog
+
+/mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_protein.faa
+
+
+emapper.py \
+  -i /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_genome_files/GCF_040954835.1_fLepOcu1.hap2_protein.faa \
+  --itype proteins \
+  -m diamond \
+  --data_dir "$EGGNOG_DATA_DIR" \
+  --cpu 16 \
+  -o gar_eggnog \
+  --output_dir results \
+  --temp_dir tmp \
+  --override
+
+
+cd /mnt/research/FishEvoDevoGeno/gar_multiomics/GAR_Cross-species/eggnog/output
+
+awk '
+BEGIN {OFS="\t"}
+/^#query/ {
+  sub(/^#/, "", $0)
+  print
+  next
+}
+/^#/ {next}
+{print}
+' gar_eggnog.emapper.annotations > gar_eggnog.annotations.clean.tsv
